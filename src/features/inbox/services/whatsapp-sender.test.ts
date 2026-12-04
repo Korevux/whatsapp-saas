@@ -48,18 +48,94 @@ test("a configured Kapso sender still sends", async () => {
   assert.equal(fetchCalls, 1);
 });
 
-// Fase 3: Conecta is still saved-and-selectable with a stub sender — nothing
-// may reach the wire until its connector lands.
+// Fase 3: Conecta sends for real. Without org key/client id or Account ID it
+// names the missing setting; configured, it POSTs the Meta-shaped message with
+// an Idempotency-Key and maps Conecta's message id to our wamid.
 
-test("conecta refuses to send while its connector is unbuilt", async () => {
+test("conecta without org key or client id names the missing setting", async () => {
   fetchCalls = 0;
-  const sender = whatsappSender("conecta", { conecta_org_key: "ck_org_1" }, {});
-  await assert.rejects(sender.sendText("+15550001111", "hola"), /en construcción/);
-  await assert.rejects(
-    sender.sendTemplate({ to: "+15550001111", templateName: "t" }),
-    /en construcción/,
+  const sender = whatsappSender(
+    "conecta",
+    { conecta_org_key: "ck_org_1" }, // client id missing
+    { conecta_account_id: "acc_1" },
   );
-  assert.equal(fetchCalls, 0, "the network is never touched");
+  await assert.rejects(
+    sender.sendText("+5219981234567", "hola"),
+    /Organization Key o el Client ID de Conecta/,
+  );
+  assert.equal(fetchCalls, 0);
+});
+
+test("conecta without account id names the missing setting", async () => {
+  fetchCalls = 0;
+  const sender = whatsappSender(
+    "conecta",
+    { conecta_org_key: "ck_org_1", conecta_client_id: "cli_1" },
+    {},
+  );
+  await assert.rejects(
+    sender.sendText("+5219981234567", "hola"),
+    /Falta el Account ID de Conecta/,
+  );
+  assert.equal(fetchCalls, 0);
+});
+
+test("a configured conecta sender sends text with an Idempotency-Key", async () => {
+  fetchCalls = 0;
+  let lastInit: RequestInit | undefined;
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = (async (_url, init?: RequestInit) => {
+    fetchCalls++;
+    lastInit = init;
+    return new Response(
+      JSON.stringify({ data: { id: "msg_cn_1" } }),
+      { status: 200 },
+    );
+  }) as typeof fetch;
+  try {
+    const sender = whatsappSender(
+      "conecta",
+      { conecta_org_key: "ck_org_1", conecta_client_id: "cli_1" },
+      { conecta_account_id: "acc_1" },
+    );
+    const sent = await sender.sendText("+5219981234567", "hola");
+    assert.equal(sent.wamid, "msg_cn_1");
+    assert.equal(fetchCalls, 1);
+    const headers = new Headers(lastInit?.headers);
+    assert.equal(headers.get("Conecta-Client"), "cli_1");
+    assert.ok(headers.get("Idempotency-Key"), "the mandatory key is sent");
+    const body = JSON.parse(String(lastInit?.body)) as {
+      to: string;
+      type: string;
+    };
+    assert.equal(body.to, "+5219981234567");
+    assert.equal(body.type, "text");
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
+test("a configured conecta sender sends templates too", async () => {
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = (async () =>
+    new Response(JSON.stringify({ data: { id: "msg_cn_tpl" } }), {
+      status: 200,
+    })) as typeof fetch;
+  try {
+    const sender = whatsappSender(
+      "conecta",
+      { conecta_org_key: "ck_org_1", conecta_client_id: "cli_1" },
+      { conecta_account_id: "acc_1" },
+    );
+    const sent = await sender.sendTemplate({
+      to: "+5219981234567",
+      templateName: "recordatorio",
+      language: "es",
+    });
+    assert.equal(sent.wamid, "msg_cn_tpl");
+  } finally {
+    globalThis.fetch = realFetch;
+  }
 });
 
 // Fase 2: Zernio sends for real. Without the Account ID it names the setting;

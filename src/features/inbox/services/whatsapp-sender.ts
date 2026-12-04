@@ -6,6 +6,7 @@
 import * as ycloud from "./ycloud-client";
 import * as kapso from "./kapso-client";
 import * as zernio from "./zernio-client";
+import * as conecta from "./conecta-client";
 import {
   WHATSAPP_PROVIDER_LABELS,
   whatsappApiKey,
@@ -70,24 +71,46 @@ export function whatsappSender(
   const live = Boolean(apiKey && apiKey !== "placeholder");
   const label = WHATSAPP_PROVIDER_LABELS[provider];
 
-  // Conecta is Phase 1 only: its connector lands in Fase 3 of
-  // BLUEPRINT-ampliacion-multicanal. WhatsAppConfigError (not a throw) so
-  // dispatch records it like any other config gap instead of crashing.
+  // Conecta (Fase 3): sends WhatsApp through Tecnolink's API — Meta-shaped
+  // messages, mandatory Idempotency-Key per send, account id in the path.
   if (provider === "conecta") {
-    const notReady = (): never => {
-      throw new WhatsAppConfigError(
-        `${label} todavía no puede enviar mensajes: su conector está en construcción (Fase 3). Usa YCloud o Kapso mientras tanto.`,
-      );
+    const orgKey = (credentials.conecta_org_key as string) ?? "";
+    const clientId = (credentials.conecta_client_id as string) ?? "";
+    const auth = () => {
+      if (!orgKey.trim() || !clientId.trim()) {
+        throw new WhatsAppConfigError(
+          `Faltan la Organization Key o el Client ID de ${label}: complétalos en Configuración → Integraciones → WhatsApp`,
+        );
+      }
+      return { orgKey, clientId };
     };
+    const configuredAccount = (config.conecta_account_id as string) ?? "";
+    const accountId = () =>
+      requireSenderId(configuredAccount, "el Account ID", label);
     return {
       provider,
       label,
       live,
-      async sendText(): Promise<SendResult> {
-        return notReady();
+      async sendText(to, body) {
+        const sent = await conecta.sendText({
+          auth: auth(),
+          accountId: accountId(),
+          to,
+          body,
+        });
+        // Conecta's message id is what message.status comes back keyed by.
+        return { wamid: sent.messageId };
       },
-      async sendTemplate(): Promise<SendResult> {
-        return notReady();
+      async sendTemplate({ to, templateName, language, components }) {
+        const sent = await conecta.sendTemplate({
+          auth: auth(),
+          accountId: accountId(),
+          to,
+          templateName,
+          language,
+          components,
+        });
+        return { wamid: sent.messageId };
       },
     };
   }
