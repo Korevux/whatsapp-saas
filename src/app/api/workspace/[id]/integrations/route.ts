@@ -17,6 +17,7 @@ import {
   WORKSPACE_WHATSAPP_SETTINGS,
 } from "@/features/inbox/services/whatsapp-provider";
 import { saveHLLocationTimeZone } from "@/features/inbox/services/highlevel-client";
+import { registerWebhook } from "@/features/inbox/services/conecta-client";
 
 import {
   isCatalogModel,
@@ -60,6 +61,14 @@ function maskRecord(
   return Object.fromEntries(
     Object.entries(obj).map(([k, v]) => [k, v ? "••••••" : ""]),
   );
+}
+
+/** First value that is a non-empty string (typed now beats stored). */
+function firstString(...values: unknown[]): string | null {
+  for (const v of values) {
+    if (typeof v === "string" && v !== "") return v;
+  }
+  return null;
 }
 
 /** The YCloud key this save will leave: the one typed now, else the stored one. */
@@ -241,6 +250,57 @@ export async function PUT(
     );
     config = { ...config, phone_number: normalized.value };
     phoneWarning = normalized.warning;
+  }
+
+  // Conecta (T-3.2.3): on first activation, register this app as the org's
+  // webhook. Conecta answers with the signing secret the inbound route
+  // verifies signatures with, so it is stored (then encrypted) with the rest.
+  // Never overwrites an existing secret — same rule as HighLevel's token, so
+  // the URL already configured at Conecta stays valid. A Conecta rejection
+  // blocks the save: without the secret EVERY inbound event would fail
+  // signature verification and the workspace would go silent.
+  if (
+    provider === "conecta" &&
+    enabled &&
+    typeof mergedCreds.webhook_signing_secret !== "string"
+  ) {
+    const storedPlain = existing?.credentials
+      ? ((await decryptCredentials(
+          existing.credentials,
+          workspaceId,
+          "conecta",
+        ).catch(() => ({}))) as Record<string, unknown>)
+      : {};
+    const orgKey = firstString(
+      newCreds.conecta_org_key,
+      storedPlain.conecta_org_key,
+    );
+    const clientId = firstString(
+      newCreds.conecta_client_id,
+      storedPlain.conecta_client_id,
+    );
+    const appUrl = process.env.NEXT_PUBLIC_APP_URL ?? "";
+    if (orgKey && clientId && appUrl) {
+      try {
+        const { secret } = await registerWebhook({
+          auth: { orgKey, clientId },
+          webhookUrl: `${appUrl}/api/webhooks/conecta?wsid=${workspaceId}`,
+        });
+        if (secret) mergedCreds.webhook_signing_secret = secret;
+      } catch (err) {
+        console.error(
+          "[PUT /api/workspace/[id]/integrations] conecta webhook registration:",
+          err instanceof Error ? err.message : "unknown",
+        );
+        return NextResponse.json(
+          {
+            error:
+              "Conecta no aceptó el registro del webhook. Revisa la Organization Key y el Client ID, e intenta de nuevo.",
+          },
+          { status: 502 },
+        );
+      }
+    }
   }
 
   // A WhatsApp provider only becomes the active one when it can actually talk:

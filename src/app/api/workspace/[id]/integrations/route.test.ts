@@ -80,6 +80,33 @@ mock.module("@supabase/supabase-js", {
   exports: { createClient: () => fakeSvc },
 });
 
+// Conecta: el PUT llama a registerWebhook en el primer guardado activo. Se
+// simula la API para no depender de red y para afirmar la URL y el secret.
+process.env.NEXT_PUBLIC_APP_URL = "https://app.example.com";
+const registerCalls: Array<{ auth: unknown; webhookUrl: string }> = [];
+let registerWebhookAnswer: { secret: string | null } | { error: Error } = {
+  secret: "whsec_test_1",
+};
+mock.module("@/features/inbox/services/conecta-client.ts", {
+  exports: {
+    registerWebhook: async (args: { auth: unknown; webhookUrl: string }) => {
+      registerCalls.push(args);
+      if ("error" in registerWebhookAnswer) throw registerWebhookAnswer.error;
+      return registerWebhookAnswer;
+    },
+  },
+});
+
+/** Llamadas al rpc save_whatsapp_integration (camino WhatsApp del PUT). */
+const rpcCalls: Array<{ name: string; args: Record<string, unknown> }> = [];
+(fakeSvc as Record<string, unknown>).rpc = (
+  name: string,
+  args: Record<string, unknown>,
+) => {
+  rpcCalls.push({ name, args });
+  return Promise.resolve({ data: null, error: null });
+};
+
 const { GET, PUT } = await import("./route.ts");
 const params = { params: Promise.resolve({ id: "ws_1" }) };
 const req = new NextRequest("http://localhost/api/workspace/ws_1/integrations");
@@ -389,4 +416,81 @@ test("un proveedor desconocido es 400 y no escribe", async () => {
   const res = await PUT(putJson({ provider: "salesforce" }), params);
   assert.equal(res.status, 400);
   assert.equal(upserts.length, 0);
+});
+
+// ── Conecta: el registro del webhook (T-3.2.3) pasa por el guardado ──────────
+
+function resetConecta() {
+  resetCrm();
+  rpcCalls.length = 0;
+  registerCalls.length = 0;
+  registerWebhookAnswer = { secret: "whsec_test_1" };
+}
+
+function putConecta(body: Record<string, unknown>) {
+  return PUT(putJson({ provider: "conecta", ...body }), params);
+}
+
+test("primer guardado de Conecta activa: registra el webhook con la ?wsid y guarda el secret cifrado", async () => {
+  resetConecta();
+  const res = await putConecta({
+    enabled: true,
+    credentials: { conecta_org_key: "ck_org_1", conecta_client_id: "cli_1" },
+    config: { conecta_account_id: "acc_1" },
+  });
+  assert.equal(res.status, 200);
+  assert.equal(registerCalls.length, 1);
+  assert.equal(
+    registerCalls[0].webhookUrl,
+    "https://app.example.com/api/webhooks/conecta?wsid=ws_1",
+  );
+  assert.deepEqual(registerCalls[0].auth, { orgKey: "ck_org_1", clientId: "cli_1" });
+  const creds = rpcCalls[0].args.p_credentials as Record<string, string>;
+  assert.ok(creds.webhook_signing_secret.startsWith("enc:"));
+  assert.ok(!creds.webhook_signing_secret.includes("whsec_test_1"));
+});
+
+test("Conecta rechaza el registro del webhook: 502 accionable y nada se escribe", async () => {
+  resetConecta();
+  registerWebhookAnswer = { error: new Error("[conecta] register webhook failed (401): bad key") };
+  const res = await putConecta({
+    enabled: true,
+    credentials: { conecta_org_key: "ck_org_1", conecta_client_id: "cli_1" },
+    config: { conecta_account_id: "acc_1" },
+  });
+  assert.equal(res.status, 502);
+  assert.match(((await res.json()) as { error: string }).error, /webhook/);
+  assert.equal(rpcCalls.length, 0, "sin secret válido la activación dejaría el workspace sordo");
+});
+
+test("un secret ya almacenado no se re-registra (la URL configurada sigue válida)", async () => {
+  resetConecta();
+  existing({ credentials: { conecta_org_key: "enc:k", webhook_signing_secret: "enc:s" }, config: {} });
+  await putConecta({ enabled: true, credentials: {}, config: { conecta_account_id: "acc_1" } });
+  assert.equal(registerCalls.length, 0);
+  assert.equal(rpcCalls.length, 1);
+  assert.equal((rpcCalls[0].args.p_credentials as Record<string, string>).webhook_signing_secret, "enc:s");
+});
+
+test("guardar Conecta deshabilitada no toca el registro del webhook", async () => {
+  resetConecta();
+  await putConecta({
+    enabled: false,
+    credentials: { conecta_org_key: "ck_org_1", conecta_client_id: "cli_1" },
+    config: {},
+  });
+  assert.equal(registerCalls.length, 0);
+});
+
+test("si Conecta no devuelve secret, la activación cae en el 422 de campos que faltan", async () => {
+  resetConecta();
+  registerWebhookAnswer = { secret: null };
+  const res = await putConecta({
+    enabled: true,
+    credentials: { conecta_org_key: "ck_org_1", conecta_client_id: "cli_1" },
+    config: { conecta_account_id: "acc_1" },
+  });
+  assert.equal(res.status, 422);
+  assert.match(((await res.json()) as { error: string }).error, /Webhook Signing Secret/);
+  assert.equal(rpcCalls.length, 0);
 });
