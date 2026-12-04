@@ -12,6 +12,7 @@ import {
   ZernioError,
   ZERNIO_DM_PLATFORMS,
 } from "@/features/inbox/services/zernio-client";
+import { ConectaError, listAccounts as listConectaAccounts } from "@/features/inbox/services/conecta-client";
 import { decryptCredentials } from "@/shared/lib/integration-secrets";
 import {
   isWhatsAppProvider,
@@ -116,16 +117,26 @@ export async function POST(
     });
   }
 
-  // Conecta gets its test with its connector (Fase 3); without this guard it
-  // would fall into the Kapso test and fail confusingly.
-  if (provider === "conecta") {
-    return NextResponse.json({
-      ok: false,
-      error: `La prueba de conexión de ${label} estará disponible con su conector (Fase 3).`,
-    });
-  }
+  // Zernio gets its own test below; Conecta too (Fases 2-3).
 
   if (provider === "zernio") return testZernio(apiKey);
+
+  // Conecta: needs BOTH the org key (already resolved above as the provider
+  // api key) and the client id header from the stored credentials.
+  if (provider === "conecta") {
+    const creds = stored
+      ? await decryptCredentials(
+          stored.credentials as Record<string, unknown> | null,
+          workspaceId,
+          provider,
+        )
+      : {};
+    const clientId =
+      typeof creds.conecta_client_id === "string"
+        ? creds.conecta_client_id
+        : "";
+    return testConecta({ orgKey: apiKey, clientId });
+  }
 
   if (provider === "ycloud") return testYCloud(apiKey);
 
@@ -174,7 +185,46 @@ async function testZernio(apiKey: string) {
   }
 }
 
-async function testYCloud(apiKey: string) {  try {
+// Conecta: listing the connected accounts proves org key + client id AND
+// returns the WhatsApp accounts to pick the Account ID from.
+async function testConecta(auth: { orgKey: string; clientId: string }) {
+  if (!auth.clientId.trim()) {
+    return NextResponse.json({
+      ok: false,
+      error: "Falta el Client ID de Conecta — escríbelo y guarda antes de probar",
+    });
+  }
+  try {
+    const accounts = await listConectaAccounts(auth);
+    if (accounts.length === 0) {
+      return NextResponse.json({
+        ok: true,
+        provider: "conecta",
+        accounts: [],
+        warnings: [
+          "Las credenciales funcionan, pero no hay números de WhatsApp conectados — usa «Generar enlace de conexión»",
+        ],
+      });
+    }
+    return NextResponse.json({ ok: true, provider: "conecta", accounts });
+  } catch (err) {
+    console.error(
+      "[integrations/test] Conecta fetch error:",
+      err instanceof Error ? err.message : "unknown",
+    );
+    const denied =
+      err instanceof ConectaError && (err.status === 401 || err.status === 403);
+    return NextResponse.json({
+      ok: false,
+      error: denied
+        ? "Credenciales inválidas o sin acceso (revisa Organization Key y Client ID)"
+        : "No se pudo conectar con Conecta",
+    });
+  }
+}
+
+async function testYCloud(apiKey: string) {
+  try {
     const res = await fetch("https://api.ycloud.com/v2/balance", {
       headers: { "X-API-Key": apiKey },
     });

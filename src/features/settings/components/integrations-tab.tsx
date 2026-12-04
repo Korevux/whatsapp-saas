@@ -255,6 +255,8 @@ function WhatsAppSection({
   const [testing, setTesting] = useState(false);
   // Zernio OAuth connect in flight (button disabled while it runs).
   const [connecting, setConnecting] = useState(false);
+  // Conecta connect-link generation in flight.
+  const [connectingConecta, setConnectingConecta] = useState(false);
   const [copied, setCopied] = useState(false);
   // Kapso numbers to choose from, when a test with a typed key found several.
   const [kapsoChoices, setKapsoChoices] = useState<KapsoNumberOption[]>([]);
@@ -318,6 +320,37 @@ function WhatsAppSection({
     });
   }
 
+  // T-3.1.2: generate Conecta's number-connection link with the typed
+  // credentials. The merchant opens it, authorizes their WhatsApp number,
+  // and the callback route stamps the Account ID into the integration.
+  async function handleConnectConecta() {
+    setConnectingConecta(true);
+    try {
+      const res = await fetch("/api/integrations/conecta/connect", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          orgKey: cnOrgKey,
+          clientId: cnClientId,
+          workspaceId,
+        }),
+      });
+      const json = (await res.json()) as { ok: boolean; url?: string; error?: string };
+      if (json.ok && json.url) {
+        window.open(json.url, "_blank", "noopener");
+        toast.info(
+          "Se abrió el enlace de conexión en una pestaña nueva. Cuando el dueño autorice el número, vuelve aquí y prueba la conexión.",
+        );
+        return;
+      }
+      toast.error(json.error ?? "No se pudo generar el enlace de conexión");
+    } catch {
+      toast.error("No se pudo generar el enlace de conexión");
+    } finally {
+      setConnectingConecta(false);
+    }
+  }
+
   // T-2.1.3: start Zernio's OAuth flow. The typed API key goes to the server
   // (never in the redirect), which finds-or-creates the workspace's Zernio
   // profile and returns the hosted authUrl. The callback route stamps the
@@ -348,13 +381,6 @@ function WhatsAppSection({
   }
 
   async function handleTest() {
-    // Conecta's test lands with its connector (Fase 3).
-    if (selected === "conecta") {
-      toast.info(
-        `La prueba de conexión de ${label} estará disponible con su conector (Fase 3). Por ahora guarda y activa.`,
-      );
-      return;
-    }
     setTesting(true);
     try {
       // What is on screen, saved or not: the server falls back to the stored
@@ -376,7 +402,9 @@ function WhatsAppSection({
                 }
               : selected === "zernio"
                 ? { provider: "zernio", apiKey: znApiKey }
-                : { provider: "ycloud", apiKey: ycApiKey },
+                : selected === "conecta"
+                  ? { provider: "conecta", apiKey: cnOrgKey }
+                  : { provider: "ycloud", apiKey: ycApiKey },
           ),
         },
       );
@@ -386,7 +414,13 @@ function WhatsAppSection({
         warnings?: string[];
         balance?: { balance?: unknown; currency?: unknown };
         phoneNumbers?: KapsoNumberOption[];
-        accounts?: { accountId: string; platform: string; username: string | null }[];
+        accounts?: {
+          accountId: string;
+          platform?: string;
+          displayName?: string | null;
+          phoneNumber?: string | null;
+          username?: string | null;
+        }[];
       };
       if (json.ok) {
         const detail =
@@ -399,17 +433,19 @@ function WhatsAppSection({
                 ? ` — ${describeKapsoNumber(json.phoneNumbers[0])}`
                 : ""
               : json.accounts?.[0]
-                ? ` — ${json.accounts[0].platform}: ${json.accounts[0].username ?? json.accounts[0].accountId}`
+                ? ` — ${json.accounts[0].phoneNumber ?? json.accounts[0].displayName ?? json.accounts[0].accountId}`
                 : "";
-        // One DM account and nothing configured → fill the Account ID in.
+        // One connected account and nothing configured → fill the Account ID.
         if (
-          selected === "zernio" &&
+          (selected === "zernio" || selected === "conecta") &&
           json.accounts?.length === 1 &&
-          !znAccountId.trim()
+          !(selected === "zernio" ? znAccountId : cnAccountId).trim()
         ) {
-          setZnAccountId(json.accounts[0].accountId);
+          const account = json.accounts[0];
+          if (selected === "zernio") setZnAccountId(account.accountId);
+          else setCnAccountId(account.accountId);
           toast.info(
-            `Rellené el Account ID con ${json.accounts[0].platform} (${json.accounts[0].username ?? json.accounts[0].accountId}) — revisa y guarda`,
+            `Rellené el Account ID con ${account.phoneNumber ?? account.displayName ?? account.accountId} — revisa y guarda`,
           );
         }
         setKapsoChoices([]);
@@ -705,8 +741,8 @@ function WhatsAppSection({
                 autoComplete="off"
               />
               <p className="text-xs text-muted-foreground">
-                La cuenta de WhatsApp conectada (acc_…). Aparece al autorizar el
-                enlace de conexión; por ahora se pega a mano.
+                La cuenta de WhatsApp conectada (acc_…). Se rellena sola al
+                terminar «Generar enlace de conexión» (o pégala a mano).
               </p>
             </div>
             <div className="space-y-2">
@@ -721,10 +757,28 @@ function WhatsAppSection({
               />
             </div>
             <p className="text-xs text-amber-500">
-              El envío por Conecta todavía no está disponible (Fases 2-3 del
-              plan multicanal). Puedes guardar y dejar todo listo, pero los
-              mensajes seguirán saliendo por YCloud o Kapso.
+              Sin el Webhook Signing Secret guardado, Conecta puede escribir
+              mensajes pero no podemos leer los que llegan ni verificar sus
+              avisos. Consíguelo registrando la Webhook URL (la de abajo) en
+              tu panel de Conecta.
             </p>
+            <div className="flex flex-wrap items-center gap-2">
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={connectingConecta || !cnOrgKey.trim() || !cnClientId.trim()}
+                onClick={handleConnectConecta}
+                aria-label="Generar enlace de conexión de WhatsApp con Conecta"
+              >
+                Generar enlace de conexión
+              </Button>
+              <p className="text-xs text-muted-foreground">
+                Escribe primero la Organization Key y el Client ID. El dueño
+                del negocio abre el enlace, autoriza su número de WhatsApp y
+                el Account ID se rellena solo.
+              </p>
+            </div>
           </>
         ) : (
           <>
