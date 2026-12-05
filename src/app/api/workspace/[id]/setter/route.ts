@@ -37,11 +37,16 @@ const PostActionSchema = z.object({
   template_name: z.string().max(200).optional(),
 });
 
+// Topes: una lista sin límite deja que un cuerpo enorme sature la validación
+// y la base. Muy por encima de lo que un cuestionario real usa.
+const MAX_QUESTIONS = 50;
+const MAX_KNOCKOUT_RULES = 100;
+
 const CreateSchema = z.object({
   name: z.string().min(1).max(200),
   enabled: z.boolean().default(false),
-  questions: z.array(QuestionSchema).default([]),
-  knockout_rules: z.array(KnockoutRuleSchema).default([]),
+  questions: z.array(QuestionSchema).max(MAX_QUESTIONS).default([]),
+  knockout_rules: z.array(KnockoutRuleSchema).max(MAX_KNOCKOUT_RULES).default([]),
   scoring: ScoringSchema.default({ threshold: 50, max_score: 100 }),
   post_action: PostActionSchema.default({ type: "handoff" }),
 });
@@ -50,8 +55,8 @@ const PatchSchema = z.object({
   id: z.string().min(1),
   name: z.string().min(1).max(200).optional(),
   enabled: z.boolean().optional(),
-  questions: z.array(QuestionSchema).optional(),
-  knockout_rules: z.array(KnockoutRuleSchema).optional(),
+  questions: z.array(QuestionSchema).max(MAX_QUESTIONS).optional(),
+  knockout_rules: z.array(KnockoutRuleSchema).max(MAX_KNOCKOUT_RULES).optional(),
   scoring: ScoringSchema.optional(),
   post_action: PostActionSchema.optional(),
 });

@@ -95,7 +95,7 @@ mock.module("@supabase/supabase-js", {
   exports: { createClient: () => fakeSvc },
 });
 
-const { PATCH, GET } = await import("./route.ts");
+const { PATCH, GET, POST } = await import("./route.ts");
 
 const WORKSPACE_A = "ws_a";
 const PROMPT_ID = "11111111-1111-4111-8111-111111111111";
@@ -211,6 +211,16 @@ test("body invalido: promptId no es uuid responde 400", async () => {
     params,
   );
   assert.equal(res.status, 400);
+});
+
+test("POST: la lista de variables tiene tope — 101 responde 400 antes de tocar la base", async () => {
+  reset();
+  const res = await POST(
+    patchReq({ promptName: "Saludo", scope: "global", body: "Hola {{contact.name}}", variables: Array(101).fill("contact.name") }),
+    params,
+  );
+  assert.equal(res.status, 400);
+  assert.equal(updatedFilters.prompts.length, 0);
 });
 
 // ── GET ──────────────────────────────────────────────────────────────────────

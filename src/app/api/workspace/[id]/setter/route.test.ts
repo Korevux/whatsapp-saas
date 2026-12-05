@@ -208,3 +208,24 @@ test("sin sesión, el helper responde 401 y no escribe", async () => {
   assert.equal(res.status, 401);
   assert.equal(inserted.length, 0);
 });
+
+test("las listas tienen tope: 51 preguntas o 101 reglas → 400 sin escribir; en el tope todavía entra", async () => {
+  const question = { id: "q1", text: "¿Te interesa?", type: "open" as const, weight: 1 };
+  const rule = { question_id: "q1", condition: "sí", action: "disqualify" as const };
+
+  reset();
+  const tooManyQuestions = await POST(jsonReq({ name: "Setter", questions: Array(51).fill(question) }), params);
+  assert.equal(tooManyQuestions.status, 400);
+  const tooManyRules = await POST(jsonReq({ name: "Setter", knockout_rules: Array(101).fill(rule) }), params);
+  assert.equal(tooManyRules.status, 400);
+  const patched = await PATCH(jsonReq({ id: "cfg_1", questions: Array(51).fill(question) }), params);
+  assert.equal(patched.status, 400);
+  assert.equal(inserted.length, 0);
+  assert.equal(updateEqs.length, 0);
+
+  const atTheLimit = await POST(
+    jsonReq({ name: "Setter", questions: Array(50).fill(question), knockout_rules: Array(100).fill(rule) }),
+    params,
+  );
+  assert.equal(atTheLimit.status, 201);
+});
