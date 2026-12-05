@@ -234,14 +234,14 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
 
             // Translate voice/image to text so the agent understands them.
             if (normalized.type === "audio" || normalized.type === "voice") {
-              // Kapso may have transcribed it already — skip the extra call.
-              const transcript =
-                normalized.transcript ??
-                (await transcribeAudio({
-                  storagePath: mediaMeta.storage_path,
-                  mimeType: mediaMeta.mime_type,
-                  workspaceId,
-                }));
+              // Kapso's built-in transcript mangles Venezuelan Spanish
+              // ("la Ballenas" -> "Halloween"), so we always transcribe with
+              // our own model for quality, at a few cents per note.
+              const transcript = await transcribeAudio({
+                storagePath: mediaMeta.storage_path,
+                mimeType: mediaMeta.mime_type,
+                workspaceId,
+              });
               if (transcript) mediaMeta.transcript = transcript;
             } else if (normalized.type === "image") {
               const description = await describeImage({
