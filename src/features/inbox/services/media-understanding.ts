@@ -14,7 +14,7 @@ const BUCKET = "whatsapp-media";
 
 /** Multimodal model used only for media→text. Overridable via env. */
 const UNDERSTANDING_MODEL =
-  process.env.MEDIA_UNDERSTANDING_MODEL ?? "google/gemini-2.5-flash";
+  process.env.MEDIA_UNDERSTANDING_MODEL ?? "google/gemini-3.5-flash";
 
 function svc() {
   return svcClient(
