@@ -8,6 +8,7 @@ import {
   Loader2,
   ChevronDown,
   ChevronRight,
+  ExternalLink,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -15,6 +16,7 @@ import { Label } from "@/components/ui/label";
 import { Separator } from "@/components/ui/separator";
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
+import { cn } from "@/lib/utils";
 import { DEFAULT_HANDOFF_ACK } from "@/features/inbox/types/handoff";
 import { ModelPicker } from "@/features/agents/components/model-picker";
 import {
@@ -33,6 +35,22 @@ import {
   crmDisableBody,
   hubSpotSaveBody,
 } from "@/features/settings/lib/crm-integration";
+import {
+  activationNote,
+  canStartConnect,
+  canTestChannel,
+  connectHint,
+  describeConnectedAccount,
+  missingMessage,
+  missingToActivate,
+  missingToSave,
+  safeLinkUrl,
+  savedMessage,
+  savesEnabled,
+  switchNote,
+  webhookHint,
+  type ChannelForm,
+} from "@/features/settings/lib/channel-setup";
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -138,6 +156,29 @@ function AdminOnlyNote({ id }: { id: string }) {
   );
 }
 
+// Aviso en línea. El texto va en el color normal sobre un fondo tenue: los
+// colores de aviso solos no dan contraste suficiente para leer.
+function Note({
+  tone,
+  children,
+}: {
+  tone: "warning" | "info";
+  children: React.ReactNode;
+}) {
+  return (
+    <p
+      className={cn(
+        "rounded-lg border px-3 py-2 text-xs leading-relaxed",
+        tone === "warning"
+          ? "border-warning/40 bg-warning/10"
+          : "border-border/60 bg-muted/40",
+      )}
+    >
+      {children}
+    </p>
+  );
+}
+
 // ─── WhatsApp section (provider per workspace: YCloud or Kapso) ───────────────
 
 function WhatsAppSection({
@@ -148,6 +189,7 @@ function WhatsAppSection({
   zernio,
   canEdit,
   onSaved,
+  onReturn,
   teamEmailReady,
   initialProvider,
 }: {
@@ -158,6 +200,8 @@ function WhatsAppSection({
   zernio: IntegrationData | undefined;
   canEdit: boolean;
   onSaved: () => void;
+  /** Reload the saved rows: the merchant came back from Conecta's link. */
+  onReturn: () => void;
   /** The server has RESEND_API_KEY and HANDOFF_NOTIFY_FROM. */
   teamEmailReady: boolean;
   /** The provider to show first (the one the user just came back from connecting). */
@@ -257,11 +301,16 @@ function WhatsAppSection({
   );
   const [saving, setSaving] = useState(false);
   const [testing, setTesting] = useState(false);
-  // Zernio OAuth connect in flight (button disabled while it runs).
-  const [connecting, setConnecting] = useState(false);
+  // Zernio OAuth connect in flight: the platform being connected (both
+  // buttons stay disabled while it runs).
+  const [connecting, setConnecting] = useState<"instagram" | "facebook" | null>(null);
   // Conecta connect-link generation in flight.
   const [connectingConecta, setConnectingConecta] = useState(false);
   const [copied, setCopied] = useState(false);
+  // Conecta's connection link, shown on screen to open or copy: a window the
+  // page tries to open by itself is often blocked by the browser without a word.
+  const [cnLink, setCnLink] = useState<{ url: string } | null>(null);
+  const [cnLinkCopied, setCnLinkCopied] = useState(false);
   // Kapso numbers to choose from, when a test with a typed key found several.
   const [kapsoChoices, setKapsoChoices] = useState<KapsoNumberOption[]>([]);
 
@@ -273,36 +322,57 @@ function WhatsAppSection({
       : webhookPath;
   const switching = active !== null && active !== selected;
 
-  // Same rule as the server (422): without key, secret and sender id the
-  // provider cannot talk. "••••••" means stored, which counts.
-  const missing = (
-    selected === "kapso"
-      ? [
-          [kpApiKey, "la API Key"],
-          [kpSecret, "el Webhook Signing Secret"],
-          [kpPhoneNumberId, "el Phone Number ID"],
-        ]
-      : selected === "conecta"
-        ? [
-            [cnOrgKey, "la Organization Key"],
-            [cnClientId, "el Client ID"],
-            [cnSecret, "el Webhook Signing Secret"],
-            [cnAccountId, "el Account ID"],
-          ]
-        : selected === "zernio"
-          ? [
-              [znApiKey, "la API Key"],
-              [znSecret, "el Webhook Signing Secret"],
-              [znAccountId, "el Account ID"],
-            ]
-          : [
-              [ycApiKey, "la API Key"],
-              [ycSecret, "el Webhook Signing Secret"],
-              [ycPhone, "el número de WhatsApp"],
-            ]
-  )
-    .filter(([value]) => !value.trim())
-    .map(([, what]) => what);
+  // What the form has, for the shared rules in
+  // src/features/settings/lib/channel-setup.ts. "••••••" means stored, which counts.
+  const form: ChannelForm = {
+    provider: selected,
+    saved: Boolean(ROW_BY_PROVIDER[selected]),
+    active: active === selected,
+    apiKey:
+      selected === "kapso" ? kpApiKey : selected === "zernio" ? znApiKey : ycApiKey,
+    orgKey: cnOrgKey,
+    clientId: cnClientId,
+    secret:
+      selected === "kapso"
+        ? kpSecret
+        : selected === "conecta"
+          ? cnSecret
+          : selected === "zernio"
+            ? znSecret
+            : ycSecret,
+    accountId: selected === "conecta" ? cnAccountId : znAccountId,
+    phone: ycPhone,
+    phoneNumberId: kpPhoneNumberId,
+  };
+  /** What blocks «Guardar». */
+  const toSave = missingToSave(form);
+  /** What it still lacks to be the active channel (Conecta/Zernio save disabled meanwhile). */
+  const toActivate = missingToActivate(form);
+  /** Whether this save turns the channel on (it never turns one off silently). */
+  const willActivate = savesEnabled(form);
+
+  // Conecta's link is authorized in another tab: our callback then saves the
+  // Account ID on the server. Bring it into the form when it arrives, without
+  // wiping anything the user may have typed (React's "adjust state when a prop
+  // changes" pattern: react.dev/learn/you-might-not-need-an-effect).
+  const savedCnAccountId =
+    (conecta?.config?.conecta_account_id as string | undefined) ?? "";
+  const [seenCnAccountId, setSeenCnAccountId] = useState(savedCnAccountId);
+  if (seenCnAccountId !== savedCnAccountId) {
+    setSeenCnAccountId(savedCnAccountId);
+    if (!cnAccountId.trim()) setCnAccountId(savedCnAccountId);
+  }
+
+  // While the link is on screen, coming back to this tab reloads the saved
+  // rows: the merchant has usually authorized the number by then.
+  useEffect(() => {
+    if (!cnLink) return;
+    const onVisible = () => {
+      if (document.visibilityState === "visible") onReturn();
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => document.removeEventListener("visibilitychange", onVisible);
+  }, [cnLink, onReturn]);
 
   function pickKapsoNumber(n: KapsoNumberOption, how: "filled" | "picked") {
     setKpPhoneNumberId(n.phone_number_id ?? "");
@@ -324,9 +394,20 @@ function WhatsAppSection({
     });
   }
 
-  // T-3.1.2: generate Conecta's number-connection link with the typed
-  // credentials. The merchant opens it, authorizes their WhatsApp number,
-  // and the callback route stamps the Account ID into the integration.
+  function handleCopyLink() {
+    if (!cnLink) return;
+    navigator.clipboard.writeText(cnLink.url).then(() => {
+      setCnLinkCopied(true);
+      setTimeout(() => setCnLinkCopied(false), 2000);
+    });
+  }
+
+  // T-3.1.2: generate Conecta's number-connection link and show it on screen.
+  // The keys are already saved (the button waits for that): the form sends
+  // the mask and the server swaps in the stored ones. The merchant opens the
+  // link with «Abrir» or copies it, authorizes the WhatsApp number, and the
+  // callback route stamps the Account ID into the integration. A window
+  // opened by the page itself is blocked by many browsers without a word.
   async function handleConnectConecta() {
     setConnectingConecta(true);
     try {
@@ -340,10 +421,12 @@ function WhatsAppSection({
         }),
       });
       const json = (await res.json()) as { ok: boolean; url?: string; error?: string };
-      if (json.ok && json.url) {
-        window.open(json.url, "_blank", "noopener");
+      const url = json.ok ? safeLinkUrl(json.url) : null;
+      if (url) {
+        setCnLinkCopied(false);
+        setCnLink({ url });
         toast.info(
-          "Se abrió el enlace de conexión en una pestaña nueva. Cuando el dueño autorice el número, vuelve aquí y prueba la conexión.",
+          "Enlace listo: ábrelo con la cuenta de WhatsApp Business del negocio y autoriza el número.",
         );
         return;
       }
@@ -360,7 +443,7 @@ function WhatsAppSection({
   // profile and returns the hosted authUrl. The callback route stamps the
   // connected accountId into the integration config.
   async function handleConnect(platform: "instagram" | "facebook") {
-    setConnecting(true);
+    setConnecting(platform);
     try {
       const res = await fetch("/api/integrations/zernio/connect", {
         method: "POST",
@@ -380,7 +463,7 @@ function WhatsAppSection({
     } catch {
       toast.error("No se pudo iniciar la conexión con Zernio");
     } finally {
-      setConnecting(false);
+      setConnecting(null);
     }
   }
 
@@ -437,7 +520,7 @@ function WhatsAppSection({
                 ? ` — ${describeKapsoNumber(json.phoneNumbers[0])}`
                 : ""
               : json.accounts?.[0]
-                ? ` — ${json.accounts[0].phoneNumber ?? json.accounts[0].displayName ?? json.accounts[0].accountId}`
+                ? ` — ${describeConnectedAccount(json.accounts[0])}`
                 : "";
         // One connected account and nothing configured → fill the Account ID.
         if (
@@ -449,7 +532,7 @@ function WhatsAppSection({
           if (selected === "zernio") setZnAccountId(account.accountId);
           else setCnAccountId(account.accountId);
           toast.info(
-            `Rellené el Account ID con ${account.phoneNumber ?? account.displayName ?? account.accountId} — revisa y guarda`,
+            `Rellené el Account ID con ${describeConnectedAccount(account)} — revisa y guarda`,
           );
         }
         setKapsoChoices([]);
@@ -504,6 +587,9 @@ function WhatsAppSection({
         : selected === "conecta"
           ? {
               provider: "conecta",
+              // The first save goes in disabled (no Account ID yet); the
+              // next one, with the number connected, activates it.
+              enabled: willActivate,
               credentials: {
                 conecta_org_key: cnOrgKey,
                 conecta_client_id: cnClientId,
@@ -517,6 +603,7 @@ function WhatsAppSection({
           : selected === "zernio"
             ? {
                 provider: "zernio",
+                enabled: willActivate,
                 credentials: {
                   zernio_api_key: znApiKey,
                   webhook_signing_secret: znSecret,
@@ -552,7 +639,7 @@ function WhatsAppSection({
         toast.success(
           json.switchedFrom
             ? `Listo: este workspace ahora usa ${label}`
-            : `Configuración de ${label} guardada`,
+            : savedMessage(form, label),
         );
         if (json.phoneNumber) setYcPhone(json.phoneNumber);
         if (json.warning) toast.warning(json.warning);
@@ -570,7 +657,7 @@ function WhatsAppSection({
   return (
     <Section
       title="WhatsApp"
-      description="Conecta WhatsApp con YCloud, Kapso o Conecta, e Instagram/Facebook con Zernio (Conecta y Zernio están en construcción: se guardan pero aún no envían)."
+      description="Conecta WhatsApp con YCloud, Kapso o Conecta, o Instagram y Facebook con Zernio. Solo un canal puede estar activo a la vez: al activar uno, el otro se apaga (su configuración queda guardada)."
       defaultOpen
     >
       <div className="grid gap-4">
@@ -583,14 +670,9 @@ function WhatsAppSection({
             labelledBy="whatsapp-provider-label"
           />
           {switching && (
-            <p className="text-xs text-amber-500">
-              Al guardar, este workspace deja de usar {WHATSAPP_LABEL[active]} y
-              pasa a {label}. La configuración de {WHATSAPP_LABEL[active]} queda
-              guardada por si vuelves, y sus webhooks dejan de aceptarse: los
-              mensajes que ya envió dejan de actualizar su estado (entregado,
-              leído), y una respuesta que la IA esté preparando en ese momento
-              sale por {label}. Prueba la conexión antes de guardar.
-            </p>
+            <Note tone={willActivate ? "warning" : "info"}>
+              {switchNote(form, label, WHATSAPP_LABEL[active])}
+            </Note>
           )}
         </div>
 
@@ -736,6 +818,22 @@ function WhatsAppSection({
               </p>
             </div>
             <div className="space-y-2">
+              <Label htmlFor="conecta-secret">Webhook Signing Secret</Label>
+              <Input
+                id="conecta-secret"
+                type="password"
+                placeholder="(opcional) se consigue solo al guardar"
+                value={cnSecret}
+                onChange={(e) => setCnSecret(e.target.value)}
+                autoComplete="off"
+              />
+              <p className="text-xs text-muted-foreground">
+                No hace falta escribirlo: se consigue solo, al guardar el número
+                ya conectado. Solo escríbelo si lo copiaste a mano del panel de
+                Conecta.
+              </p>
+            </div>
+            <div className="space-y-2">
               <Label htmlFor="conecta-account-id">Account ID</Label>
               <Input
                 id="conecta-account-id"
@@ -745,43 +843,77 @@ function WhatsAppSection({
                 autoComplete="off"
               />
               <p className="text-xs text-muted-foreground">
-                La cuenta de WhatsApp conectada (acc_…). Se rellena sola al
-                terminar «Generar enlace de conexión» (o pégala a mano).
+                La cuenta de WhatsApp conectada (acc_…). Se rellena sola después
+                de «Generar enlace de conexión» (o pégala a mano).
               </p>
             </div>
-            <div className="space-y-2">
-              <Label htmlFor="conecta-secret">Webhook Signing Secret</Label>
-              <Input
-                id="conecta-secret"
-                type="password"
-                placeholder="whsec_..."
-                value={cnSecret}
-                onChange={(e) => setCnSecret(e.target.value)}
-                autoComplete="off"
-              />
-            </div>
-            <p className="text-xs text-amber-500">
-              Sin el Webhook Signing Secret guardado, Conecta puede escribir
-              mensajes pero no podemos leer los que llegan ni verificar sus
-              avisos. Consíguelo registrando la Webhook URL (la de abajo) en
-              tu panel de Conecta.
-            </p>
-            <div className="flex flex-wrap items-center gap-2">
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                disabled={connectingConecta || !cnOrgKey.trim() || !cnClientId.trim()}
-                onClick={handleConnectConecta}
-                aria-label="Generar enlace de conexión de WhatsApp con Conecta"
-              >
-                Generar enlace de conexión
-              </Button>
-              <p className="text-xs text-muted-foreground">
-                Escribe primero la Organization Key y el Client ID. El dueño
-                del negocio abre el enlace, autoriza su número de WhatsApp y
-                el Account ID se rellena solo.
-              </p>
+
+            {/* Paso 2 de la conexión: el enlace. Solo con las llaves ya guardadas. */}
+            <div className="space-y-3 border-t border-border/60 pt-4">
+              <div className="flex flex-wrap items-center gap-2">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={!canEdit || connectingConecta || !canStartConnect(form)}
+                  onClick={handleConnectConecta}
+                  aria-label="Generar enlace de conexión de WhatsApp con Conecta"
+                  aria-busy={connectingConecta}
+                  aria-describedby={!canEdit ? "whatsapp-admin-only" : undefined}
+                >
+                  {connectingConecta && (
+                    <Loader2 className="h-4 w-4 mr-2 animate-spin" aria-hidden />
+                  )}
+                  Generar enlace de conexión
+                </Button>
+                <p className="text-xs text-muted-foreground">{connectHint(form)}</p>
+              </div>
+              {cnLink && (
+                <div className="space-y-2 rounded-lg border border-border/60 p-3">
+                  <Label htmlFor="conecta-link">Enlace de conexión</Label>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Input
+                      id="conecta-link"
+                      readOnly
+                      value={cnLink.url}
+                      className="font-mono text-xs"
+                      onFocus={(e) => e.currentTarget.select()}
+                    />
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={handleCopyLink}
+                      aria-label="Copiar enlace de conexión"
+                    >
+                      {cnLinkCopied ? (
+                        <CheckCircle2 className="h-4 w-4 text-green-500" aria-hidden />
+                      ) : (
+                        <Copy className="h-4 w-4" aria-hidden />
+                      )}
+                    </Button>
+                    <Button type="button" size="sm" asChild>
+                      <a href={cnLink.url} target="_blank" rel="noopener noreferrer">
+                        <ExternalLink aria-hidden />
+                        Abrir
+                      </a>
+                    </Button>
+                  </div>
+                  <p className="text-xs text-muted-foreground">
+                    Ábrelo con la cuenta de WhatsApp Business del negocio y
+                    autoriza el número. Al volver aquí el Account ID se rellena
+                    solo; si no aparece,{" "}
+                    <button
+                      type="button"
+                      className="underline underline-offset-2 hover:text-foreground"
+                      onClick={onReturn}
+                    >
+                      comprueba ahora
+                    </button>
+                    .
+                  </p>
+                </div>
+              )}
             </div>
           </>
         ) : (
@@ -797,22 +929,8 @@ function WhatsAppSection({
                 autoComplete="off"
               />
               <p className="text-xs text-muted-foreground">
-                Clave del perfil de Zernio: Instagram y Facebook DMs (2 cuentas
-                gratis, 10.000 mensajes/mes incluidos).
-              </p>
-            </div>
-            <div className="space-y-2">
-              <Label htmlFor="zernio-account-id">Account ID</Label>
-              <Input
-                id="zernio-account-id"
-                placeholder="Cuenta conectada de Instagram o Facebook"
-                value={znAccountId}
-                onChange={(e) => setZnAccountId(e.target.value)}
-                autoComplete="off"
-              />
-              <p className="text-xs text-muted-foreground">
-                La cuenta conectada de Instagram o Facebook. Se rellena sola al
-                terminar «Conectar con Zernio» (o pégala a mano).
+                Clave de Zernio para los mensajes privados de Instagram y
+                Facebook (2 cuentas gratis, 10.000 mensajes/mes incluidos).
               </p>
             </div>
             <div className="space-y-2">
@@ -825,32 +943,60 @@ function WhatsAppSection({
                 onChange={(e) => setZnSecret(e.target.value)}
                 autoComplete="off"
               />
+              <p className="text-xs text-muted-foreground">
+                Hace falta para activar, no para conectar. Se crea al registrar
+                la Webhook URL (la de abajo) como webhook en tu panel de Zernio.
+              </p>
             </div>
-            <div className="flex flex-wrap items-center gap-2">
+            <div className="space-y-2">
+              <Label htmlFor="zernio-account-id">Account ID</Label>
+              <Input
+                id="zernio-account-id"
+                placeholder="Cuenta conectada de Instagram o Facebook"
+                value={znAccountId}
+                onChange={(e) => setZnAccountId(e.target.value)}
+                autoComplete="off"
+              />
+              <p className="text-xs text-muted-foreground">
+                La cuenta conectada de Instagram o Facebook. Se rellena sola
+                después de «Conectar Instagram» o «Conectar Facebook» (o pégala
+                a mano).
+              </p>
+            </div>
+
+            {/* Paso 2 de la conexión. Solo con la API Key ya guardada. */}
+            <div className="flex flex-wrap items-center gap-2 border-t border-border/60 pt-4">
               <Button
                 type="button"
                 variant="outline"
                 size="sm"
-                disabled={connecting || !znApiKey.trim()}
+                disabled={!canEdit || connecting !== null || !canStartConnect(form)}
                 onClick={() => handleConnect("instagram")}
                 aria-label="Conectar cuenta de Instagram con Zernio"
+                aria-busy={connecting === "instagram"}
+                aria-describedby={!canEdit ? "whatsapp-admin-only" : undefined}
               >
+                {connecting === "instagram" && (
+                  <Loader2 className="h-4 w-4 mr-2 animate-spin" aria-hidden />
+                )}
                 Conectar Instagram
               </Button>
               <Button
                 type="button"
                 variant="outline"
                 size="sm"
-                disabled={connecting || !znApiKey.trim()}
+                disabled={!canEdit || connecting !== null || !canStartConnect(form)}
                 onClick={() => handleConnect("facebook")}
                 aria-label="Conectar página de Facebook con Zernio"
+                aria-busy={connecting === "facebook"}
+                aria-describedby={!canEdit ? "whatsapp-admin-only" : undefined}
               >
+                {connecting === "facebook" && (
+                  <Loader2 className="h-4 w-4 mr-2 animate-spin" aria-hidden />
+                )}
                 Conectar Facebook
               </Button>
-              <p className="text-xs text-muted-foreground">
-                Escribe primero la API Key; el dueño del negocio autoriza en
-                la pantalla de Instagram/Facebook y la cuenta queda conectada.
-              </p>
+              <p className="text-xs text-muted-foreground">{connectHint(form)}</p>
             </div>
           </>
         )}
@@ -879,7 +1025,7 @@ function WhatsAppSection({
             </Button>
           </div>
           <p className="text-xs text-muted-foreground">
-            Pega esta URL en la configuración de webhooks de {label}.
+            {webhookHint(selected, label)}
           </p>
         </div>
 
@@ -1007,8 +1153,9 @@ function WhatsAppSection({
             variant="outline"
             size="sm"
             onClick={handleTest}
-            disabled={testing}
+            disabled={testing || !canTestChannel(form)}
             aria-busy={testing}
+            aria-describedby={!canTestChannel(form) ? "whatsapp-test-first" : undefined}
           >
             {testing && (
               <Loader2 className="h-4 w-4 mr-2 animate-spin" aria-hidden />
@@ -1020,12 +1167,12 @@ function WhatsAppSection({
             type="button"
             size="sm"
             onClick={handleSave}
-            disabled={!canEdit || saving || missing.length > 0}
+            disabled={!canEdit || saving || toSave.length > 0}
             aria-busy={saving}
             aria-describedby={
               !canEdit
                 ? "whatsapp-admin-only"
-                : missing.length > 0
+                : toSave.length > 0
                   ? "whatsapp-missing"
                   : undefined
             }
@@ -1033,17 +1180,28 @@ function WhatsAppSection({
             {saving && (
               <Loader2 className="h-4 w-4 mr-2 animate-spin" aria-hidden />
             )}
-            {switching ? `Guardar y cambiar a ${label}` : "Guardar"}
+            {/* Conecta y Zernio solo encienden el canal cuando ya tienen todo. */}
+            {switching && willActivate ? `Guardar y cambiar a ${label}` : "Guardar"}
           </Button>
         </div>
         {!canEdit ? (
           <AdminOnlyNote id="whatsapp-admin-only" />
         ) : (
-          missing.length > 0 && (
-            <p id="whatsapp-missing" className="text-xs text-muted-foreground">
-              Para guardar {label} falta {missing.join(", ")}.
-            </p>
-          )
+          <>
+            {toSave.length > 0 && (
+              <p id="whatsapp-missing" className="text-xs text-muted-foreground">
+                {missingMessage("guardar", label, toSave)}
+              </p>
+            )}
+            {!canTestChannel(form) && (
+              <p id="whatsapp-test-first" className="text-xs text-muted-foreground">
+                Guarda primero la integración: {label} se prueba contra lo guardado.
+              </p>
+            )}
+            {toSave.length === 0 && activationNote(form, label) && (
+              <Note tone="warning">{activationNote(form, label)}</Note>
+            )}
+          </>
         )}
       </div>
     </Section>
@@ -2035,6 +2193,12 @@ export function IntegrationsTab({
     void refresh();
   }, [refresh]);
 
+  // Conecta's link is authorized in another tab: when the merchant comes
+  // back, reload the saved rows (the callback has usually stored the account).
+  const onReturn = useCallback(() => {
+    void refresh();
+  }, [refresh]);
+
   const ycloud = findIntegration(integrations, "ycloud");
   const kapso = findIntegration(integrations, "kapso");
   const conecta = findIntegration(integrations, "conecta");
@@ -2065,6 +2229,7 @@ export function IntegrationsTab({
         zernio={zernio}
         canEdit={canEdit}
         onSaved={onWhatsAppSaved}
+        onReturn={onReturn}
         teamEmailReady={teamEmailReady}
         initialProvider={firstProvider}
       />

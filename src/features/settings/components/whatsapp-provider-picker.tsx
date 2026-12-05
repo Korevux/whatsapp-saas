@@ -12,7 +12,9 @@ const OPTIONS: readonly WhatsAppProviderId[] = [
   "kapso",
   "conecta",
   "zernio",
-];export const WHATSAPP_LABEL: Record<WhatsAppProviderId, string> = {
+];
+
+export const WHATSAPP_LABEL: Record<WhatsAppProviderId, string> = {
   ycloud: "YCloud",
   kapso: "Kapso",
   conecta: "Conecta",

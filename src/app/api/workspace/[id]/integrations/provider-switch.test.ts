@@ -152,7 +152,7 @@ test("activating a provider without its sender id is refused with 422", async ()
   const json = await res.json();
   assert.equal(res.status, 422);
   assert.deepEqual(json.missing, ["el Phone Number ID"]);
-  assert.match(json.error, /Kapso/);
+  assert.equal(json.error, "Para activar Kapso falta el Phone Number ID.");
   assert.equal(rpcCalls.length, 0);
 });
 
@@ -160,7 +160,49 @@ test("activating a provider without key or secret is refused with 422", async ()
   reset();
   const res = await put({ provider: "kapso", config: { phone_number_id: "pn_1" } });
   assert.equal(res.status, 422);
-  assert.deepEqual((await res.json()).missing, ["la API Key", "el Webhook Signing Secret"]);
+  const json = await res.json();
+  assert.deepEqual(json.missing, ["la API Key", "el Webhook Signing Secret"]);
+  assert.equal(
+    json.error,
+    "Para activar Kapso faltan la API Key y el Webhook Signing Secret.",
+    "concuerda con la cantidad y une con «y»",
+  );
+  assert.equal(rpcCalls.length, 0);
+});
+
+test("Conecta y Zernio: el primer guardado va desactivado, sin exigir el Account ID ni apagar el canal activo", async () => {
+  reset();
+  const conecta = await put({
+    provider: "conecta",
+    enabled: false,
+    credentials: { conecta_org_key: "ck", conecta_client_id: "cli" },
+    config: {},
+  });
+  assert.equal(conecta.status, 200);
+  assert.equal((await conecta.json()).switchedFrom, undefined);
+  assert.equal(rpcCalls[0].args.p_provider, "conecta");
+  assert.equal(rpcCalls[0].args.p_enabled, false);
+
+  rpcCalls = [];
+  const zernio = await put({
+    provider: "zernio",
+    enabled: false,
+    credentials: { zernio_api_key: "zn" },
+    config: {},
+  });
+  assert.equal(zernio.status, 200);
+  assert.equal(rpcCalls[0].args.p_enabled, false);
+});
+
+test("activar Conecta sin el Account ID se sigue rechazando, con el mensaje concordado", async () => {
+  reset();
+  const res = await put({
+    provider: "conecta",
+    credentials: { conecta_org_key: "ck", conecta_client_id: "cli", webhook_signing_secret: "whsec" },
+    config: {},
+  });
+  assert.equal(res.status, 422);
+  assert.equal((await res.json()).error, "Para activar Conecta falta el Account ID.");
   assert.equal(rpcCalls.length, 0);
 });
 

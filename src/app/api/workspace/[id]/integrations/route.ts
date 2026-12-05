@@ -27,6 +27,7 @@ import { normalizeConfiguredPhone } from "@/features/inbox/services/ycloud-clien
 import { phoneString } from "@/features/inbox/services/phone";
 import { workspaceCountryCode } from "@/features/inbox/services/country-code";
 import { hubSpotTokenFingerprint } from "@/features/inbox/services/hubspot-client";
+import { joinSpanish, singularOrPlural } from "@/shared/lib/spanish-list";
 
 const IntegrationSchema = z.object({
   provider: z.enum(["ycloud", "kapso", "conecta", "zernio", "openrouter", "highlevel", "caldotcom", "hubspot"]),
@@ -315,7 +316,7 @@ export async function PUT(
     if (missing.length > 0) {
       return NextResponse.json(
         {
-          error: `Para activar ${WHATSAPP_PROVIDER_LABELS[provider]} falta ${missing.join(", ")}.`,
+          error: `Para activar ${WHATSAPP_PROVIDER_LABELS[provider]} ${singularOrPlural(missing.length, "falta", "faltan")} ${joinSpanish(missing)}.`,
           missing,
         },
         { status: 422 },
