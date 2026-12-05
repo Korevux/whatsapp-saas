@@ -149,6 +149,7 @@ function WhatsAppSection({
   canEdit,
   onSaved,
   teamEmailReady,
+  initialProvider,
 }: {
   workspaceId: string;
   ycloud: IntegrationData | undefined;
@@ -159,6 +160,8 @@ function WhatsAppSection({
   onSaved: () => void;
   /** The server has RESEND_API_KEY and HANDOFF_NOTIFY_FROM. */
   teamEmailReady: boolean;
+  /** The provider to show first (the one the user just came back from connecting). */
+  initialProvider?: WhatsAppProviderId;
 }) {
   // The provider this workspace talks through today (at most one is enabled).
   const ROW_BY_PROVIDER: Record<
@@ -169,7 +172,8 @@ function WhatsAppSection({
     (p) => ROW_BY_PROVIDER[p]?.enabled,
   ) ?? null;
   const [selected, setSelected] = useState<WhatsAppProviderId>(
-    active ?? (kapso && !ycloud ? "kapso" : "ycloud"),
+    initialProvider ??
+      (active ?? (kapso && !ycloud ? "kapso" : "ycloud")),
   );
   // Workspace-level settings live in the active row (the server carries them
   // over when the provider changes).
@@ -1994,6 +1998,8 @@ interface Props {
   initialIntegrations: unknown[];
   /** The server can send the team's handoff emails (Resend configured). */
   teamEmailReady?: boolean;
+  /** Provider whose form opens first: the one the user just connected (Zernio/Conecta). */
+  initialProvider?: WhatsAppProviderId;
 }
 
 export function IntegrationsTab({
@@ -2001,6 +2007,7 @@ export function IntegrationsTab({
   role,
   initialIntegrations,
   teamEmailReady = false,
+  initialProvider,
 }: Props) {
   const [integrations, setIntegrations] = useState<IntegrationData[]>(
     initialIntegrations as IntegrationData[],
@@ -2018,6 +2025,15 @@ export function IntegrationsTab({
       // Non-critical — stale data is fine after save
     }
   }, [workspaceId]);
+
+  // The provider just connected opens its form once. The first save ends
+  // that: the section remounts when the active provider changes, and from
+  // then on it has to follow the active one, not the one connected earlier.
+  const [firstProvider, setFirstProvider] = useState(initialProvider);
+  const onWhatsAppSaved = useCallback(() => {
+    setFirstProvider(undefined);
+    void refresh();
+  }, [refresh]);
 
   const ycloud = findIntegration(integrations, "ycloud");
   const kapso = findIntegration(integrations, "kapso");
@@ -2048,8 +2064,9 @@ export function IntegrationsTab({
         conecta={conecta}
         zernio={zernio}
         canEdit={canEdit}
-        onSaved={refresh}
+        onSaved={onWhatsAppSaved}
         teamEmailReady={teamEmailReady}
+        initialProvider={firstProvider}
       />
       <Separator />
       <OpenRouterSection
