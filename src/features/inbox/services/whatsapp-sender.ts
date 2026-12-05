@@ -21,6 +21,18 @@ export interface SendResult {
   wamid?: string;
   /** The provider's own message id (YCloud only), for status reconciliation */
   providerMessageId?: string;
+  /** The provider's own thread id, when it has one and echoes it back (Zernio). */
+  providerConversationId?: string | null;
+}
+
+export interface SendContext {
+  /**
+   * The provider's own thread id for this conversation (Zernio's
+   * conversationId). On Instagram and Facebook the contact opens the
+   * conversation and the answer goes inside it, so a provider like Zernio
+   * cannot address a recipient by id the way WhatsApp does.
+   */
+  providerConversationId?: string | null;
 }
 
 export interface WhatsAppSender {
@@ -28,7 +40,12 @@ export interface WhatsAppSender {
   label: string;
   /** False for a missing/"placeholder" key: dev mode, nothing is sent. */
   live: boolean;
-  sendText(to: string, body: string): Promise<SendResult>;
+  /**
+   * True for a provider that answers inside the provider's own thread: it
+   * needs `context.providerConversationId` to send.
+   */
+  needsProviderThread?: boolean;
+  sendText(to: string, body: string, context?: SendContext): Promise<SendResult>;
   sendTemplate(params: {
     to: string;
     templateName: string;
@@ -123,20 +140,31 @@ export function whatsappSender(
       provider,
       label,
       live,
-      async sendText(to, body) {
+      needsProviderThread: true,
+      async sendText(_to, body, context) {
+        // Zernio answers inside the conversation the contact opened
+        // (POST /v1/inbox/conversations/{id}/messages). Opening one by
+        // recipient is not offered on Instagram/Facebook, so without the
+        // thread there is nowhere to send — and the contact has to write first.
+        const conversationId = context?.providerConversationId?.trim();
+        if (!conversationId) {
+          throw new WhatsAppConfigError(
+            `${label} responde dentro de la conversación que abre el contacto, y este contacto todavía no tiene ninguna: en Instagram y Facebook el cliente escribe primero.`,
+          );
+        }
         const sent = await zernio.sendText({
           apiKey,
           accountId: accountId(),
-          // `to` is the contact's platform id, exactly what the Zernio
-          // webhook stores as the sender id and processInbound keeps as
-          // the contact's phone. normalizePhone stored it E.164-style with
-          // a leading '+', which the Zernio API does not expect.
-          participantId: to.replace(/^\+/, ""),
+          conversationId,
           body,
         });
-        // Zernio's messageId is what message.sent/delivered/read come back
-        // keyed by — store it where Kapso would store the wamid.
-        return { wamid: sent.messageId };
+        // Zernio's messageId is the platform id that message.sent/delivered/
+        // read come back keyed by (message.platformMessageId) — store it
+        // where Kapso would store the wamid.
+        return {
+          wamid: sent.messageId,
+          providerConversationId: sent.conversationId,
+        };
       },
       async sendTemplate() {
         // Instagram/Facebook DMs have no template system — Meta's 24 h

@@ -43,10 +43,10 @@ test("Conecta: para guardar solo hacen falta las dos llaves (ni el secreto ni el
   ]);
 });
 
-test("Zernio: para guardar solo hace falta la API Key; para activar, el secreto y el Account ID", () => {
+test("Zernio: para guardar solo hace falta la API Key; para activar, el Account ID (el secreto sale solo)", () => {
   const form = { ...full("zernio"), secret: "", accountId: "" };
   assert.deepEqual(missingToSave(form), []);
-  assert.deepEqual(missingToActivate(form), ["el Webhook Signing Secret", "el Account ID"]);
+  assert.deepEqual(missingToActivate(form), ["el Account ID"], "el webhook se registra solo al activar");
 
   assert.deepEqual(missingToSave({ ...form, apiKey: "  " }), ["la API Key"]);
 });
@@ -73,7 +73,7 @@ test("Conecta y Zernio: el primer guardado (sin Account ID) va desactivado; con 
   const firstConecta = { ...full("conecta"), accountId: "" };
   assert.equal(savesEnabled(firstConecta), false);
   assert.equal(savesEnabled({ ...full("zernio"), accountId: "" }), false);
-  assert.equal(savesEnabled({ ...full("zernio"), secret: "" }), false, "sin secreto Zernio no puede activarse");
+  assert.equal(savesEnabled({ ...full("zernio"), secret: "" }), true, "sin secreto Zernio sí se activa: el webhook se registra solo");
 });
 
 test("si ya es el canal activo, se mantiene activo aunque el formulario haya perdido un dato", () => {
@@ -128,10 +128,10 @@ test("al guardar desactivado, el aviso lo dice y nombra el botón que sigue", ()
 });
 
 test("la nota de activación: en Conecta/Zernio aclara que se puede guardar igual", () => {
-  const first = { ...full("zernio"), secret: "", accountId: "" };
+  const first = { ...full("zernio"), accountId: "" };
   assert.equal(
     activationNote(first, "Zernio"),
-    "Para activar Zernio faltan el Webhook Signing Secret y el Account ID. Puedes guardar ya: se queda desactivado hasta que lo tengas.",
+    "Para activar Zernio falta el Account ID. Puedes guardar ya: se queda desactivado hasta que lo tengas.",
   );
   assert.equal(activationNote(full("zernio"), "Zernio"), null);
 
@@ -169,9 +169,9 @@ test("las cuentas se nombran como las reconoce una persona: @usuario, número o 
   assert.equal(describeConnectedAccount({ accountId: "acc_9" }), "la cuenta conectada");
 });
 
-test("la Webhook URL: con Conecta se registra sola; con los demás se pega a mano", () => {
+test("la Webhook URL: con Conecta y Zernio se registra sola; con los demás se pega a mano", () => {
   assert.match(webhookHint("conecta", "Conecta"), /no hace falta pegarla/);
-  assert.equal(webhookHint("zernio", "Zernio"), "Pega esta URL en la configuración de webhooks de Zernio.");
+  assert.match(webhookHint("zernio", "Zernio"), /no hace falta pegarla.*al activar/);
   assert.equal(webhookHint("kapso", "Kapso"), "Pega esta URL en la configuración de webhooks de Kapso.");
   assert.equal(webhookHint("ycloud", "YCloud"), "Pega esta URL en la configuración de webhooks de YCloud.");
 });

@@ -47,6 +47,7 @@ const connectUrlCalls: Array<{ platform: string; profileId: string; redirectUrl:
 mock.module("@/features/inbox/services/zernio-client.ts", {
   exports: {
     ZERNIO_DM_PLATFORMS: ["instagram", "facebook"],
+    zernioProfileName: (workspaceId: string) => `Chat Korevux ${workspaceId.slice(0, 8)}`,
     ensureProfile: async (args: { apiKey: string; workspaceId: string }) => {
       profileCalls.push(args);
       return { id: "prof_1", externalId: args.workspaceId };
@@ -156,7 +157,7 @@ test("la llave escrita ahora es la que se usa (también para buscar el perfil)",
     credentials: await encryptCredentials({ zernio_api_key: "stored_key" }, WS, "zernio"),
   };
   await connect(valid);
-  assert.deepEqual(profileCalls, [{ apiKey: "typed_key", workspaceId: WS, name: "AWHatsapp 11111111" }]);
+  assert.deepEqual(profileCalls, [{ apiKey: "typed_key", workspaceId: WS, name: "Chat Korevux 11111111" }]);
 });
 
 test("la máscara «••••••» usa la llave guardada (antes se mandaba la máscara a Zernio)", async () => {

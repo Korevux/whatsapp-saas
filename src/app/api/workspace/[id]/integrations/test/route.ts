@@ -8,7 +8,9 @@ import {
   rankKapsoNumbers,
 } from "@/features/inbox/services/kapso-client";
 import {
+  ensureProfile,
   listAccounts,
+  zernioProfileName,
   ZernioError,
   ZERNIO_DM_PLATFORMS,
 } from "@/features/inbox/services/zernio-client";
@@ -119,7 +121,7 @@ export async function POST(
 
   // Zernio gets its own test below; Conecta too (Fases 2-3).
 
-  if (provider === "zernio") return testZernio(apiKey);
+  if (provider === "zernio") return testZernio(apiKey, workspaceId);
 
   // Conecta: needs BOTH the org key (already resolved above as the provider
   // api key) and the client id header from the stored credentials.
@@ -147,13 +149,18 @@ export async function POST(
   return testKapso(apiKey, config, Boolean(typedKey));
 }
 
-// Zernio: listing the connected accounts proves the key AND returns the
-// Instagram/Facebook accounts to pick the Account ID from (the same trick as
-// Kapso's number list). With exactly one connected DM account and nothing
-// configured yet, the caller can auto-fill it.
-async function testZernio(apiKey: string) {
+// Zernio: listing the workspace's OWN accounts proves the key and returns
+// the Instagram/Facebook accounts to pick the Account ID from. Only the
+// ones in the workspace's profile come back: with one API key shared by
+// several customers, an unfiltered list would show everyone's Instagram.
+async function testZernio(apiKey: string, workspaceId: string) {
   try {
-    const accounts = await listAccounts(apiKey);
+    const profile = await ensureProfile({
+      apiKey,
+      workspaceId,
+      name: zernioProfileName(workspaceId),
+    });
+    const accounts = await listAccounts(apiKey, { profileId: profile.id });
     const dmAccounts = accounts.filter((a) =>
       (ZERNIO_DM_PLATFORMS as readonly string[]).includes(a.platform),
     );
@@ -163,7 +170,7 @@ async function testZernio(apiKey: string) {
         provider: "zernio",
         accounts: [],
         warnings: [
-          "La API Key funciona, pero no hay cuentas de Instagram o Facebook conectadas — pulsa «Conectar Instagram» o «Conectar Facebook»",
+          "La API Key funciona, pero este negocio todavía no tiene cuentas de Instagram o Facebook conectadas — pulsa «Conectar Instagram» o «Conectar Facebook»",
         ],
       });
     }

@@ -83,16 +83,16 @@ export function missingToSave(form: ChannelForm): string[] {
 /**
  * Lo que falta para que el canal quede ACTIVO al guardar. En Conecta y
  * Zernio no bloquea el guardado: se guardan desactivados hasta tenerlo.
+ *
+ * El Webhook Signing Secret no cuenta: el servidor lo consigue solo al
+ * activar (registra el webhook en Conecta o en Zernio). Solo hace falta si
+ * alguien prefiere pegarlo a mano.
  */
 export function missingToActivate(form: ChannelForm): string[] {
   switch (form.provider) {
     case "conecta":
-      return lacking([form.accountId, "el Account ID"]);
     case "zernio":
-      return lacking(
-        [form.secret, "el Webhook Signing Secret"],
-        [form.accountId, "el Account ID"],
-      );
+      return lacking([form.accountId, "el Account ID"]);
     default:
       return missingToSave(form);
   }
@@ -191,13 +191,19 @@ export function connectHint(form: ChannelForm): string {
 }
 
 /**
- * Qué hacer con la Webhook URL. Con Conecta no hay que pegarla a mano: el
- * servidor la registra solo al guardar el número ya conectado.
+ * Qué hacer con la Webhook URL. Con Conecta y Zernio no hay que pegarla a
+ * mano: el servidor la registra solo (al guardar el número conectado en
+ * Conecta, al activar la cuenta en Zernio).
  */
 export function webhookHint(provider: ChannelProviderId, label: string): string {
-  return provider === "conecta"
-    ? "Con Conecta no hace falta pegarla: la registramos sola al guardar el número ya conectado."
-    : `Pega esta URL en la configuración de webhooks de ${label}.`;
+  switch (provider) {
+    case "conecta":
+      return "Con Conecta no hace falta pegarla: la registramos sola al guardar el número ya conectado.";
+    case "zernio":
+      return "Con Zernio no hace falta pegarla: la registramos sola al activar la cuenta conectada.";
+    default:
+      return `Pega esta URL en la configuración de webhooks de ${label}.`;
+  }
 }
 
 export interface ConnectedAccount {

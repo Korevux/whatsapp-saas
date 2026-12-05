@@ -4,11 +4,16 @@ import {
   verifyZernioSignature,
   resolveEventName,
   parseInbound,
+  parseOutboundEcho,
   parseStatusUpdate,
   isStatusEvent,
   eventAccountId,
 } from "@/features/inbox/services/zernio-webhook-handler";
-import { processInbound } from "@/features/inbox/services/normalizer";
+import {
+  processInbound,
+  processOutboundEcho,
+  handOverToHuman,
+} from "@/features/inbox/services/normalizer";
 import { checkRateLimits } from "@/features/inbox/services/cost-tracker";
 import {
   hasTimeToClaim,
@@ -45,11 +50,6 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
     // no timestamp (replay absorbed by the messages.wamid unique index).
     const sigHeader = request.headers.get("X-Zernio-Signature");
 
-    // Per-tenant routing via ?wsid — same E3 pattern as Kapso. Zernio events
-    // ALSO carry profiles[0].externalId (the workspace id we set on the
-    // profile), which is the fallback route in.
-    const wsidParam = request.nextUrl.searchParams.get("wsid");
-
     let body: unknown;
     try {
       body = JSON.parse(rawBody);
@@ -84,7 +84,7 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
     }
 
     // No actionable data AND no way to resolve a workspace → harmless 200.
-    if (!isStatusUpdate && !wsidParam && !externalId) {
+    if (!isStatusUpdate && !externalId) {
       return NextResponse.json({ received: true });
     }
 
@@ -96,20 +96,13 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
       config: Record<string, unknown>;
     };
 
+    // Which workspace: the event names its profile, and the profile's
+    // externalId IS the workspace id we set on it (ensureProfile in the
+    // connect flow). It is the source of truth — the webhook this app
+    // registers carries no ?wsid — and the signature below has to verify
+    // with THAT workspace's own secret.
     let candidates: IntegrationRow[] = [];
-
-    if (wsidParam) {
-      const { data } = await supabase
-        .from("integrations")
-        .select("workspace_id, credentials, config")
-        .eq("workspace_id", wsidParam)
-        .eq("provider", "zernio")
-        .eq("enabled", true)
-        .maybeSingle();
-      if (data) candidates = [data as IntegrationRow];
-    } else if (externalId) {
-      // multi-tenant fallback: externalId IS the workspace id we set on the
-      // Zernio profile (ensureProfile in the connect flow).
+    if (externalId) {
       const { data } = await supabase
         .from("integrations")
         .select("workspace_id, credentials, config")
@@ -139,7 +132,25 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
 
-    // Monotonic status updates (message.sent/delivered/read/failed).
+    // A message the business sent from somewhere else — the Instagram or
+    // Facebook app on their phone, the Zernio inbox, a Zernio automation.
+    // Record it and hand the conversation over, BEFORE the status branch
+    // swallows it as an unknown wamid: without this the inbox shows an
+    // unanswered conversation and the agent answers on top of the person
+    // already handling it.
+    const echo = parseOutboundEcho(body, eventName);
+    if (echo) {
+      const result = await processOutboundEcho(ws.workspace_id, echo);
+      return NextResponse.json({
+        received: true,
+        echo: true,
+        recorded: result.inserted,
+        aiDisabled: result.aiDisabled,
+      });
+    }
+
+    // Monotonic status updates for our own sends (message.sent with
+    // sentVia "api", delivered, read, failed), keyed by platformMessageId.
     if (isStatusUpdate) {
       const statusData = parseStatusUpdate(body, eventName);
       if (statusData) {
@@ -155,8 +166,10 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
       return NextResponse.json({ received: true, ignored: eventName });
     }
 
-    // Defence in depth (mirrors Kapso's phone_number_id check): when routed
-    // by wsid, the event must come from the workspace's connected account.
+    // The event was signed by this workspace, so the account is theirs; but
+    // the workspace answers from ONE account. A message that arrived on
+    // another of its accounts is acknowledged, not refused: a 4xx would
+    // dead-letter it at Zernio and count towards the endpoint being disabled.
     const configuredAccountId = (ws.config as { zernio_account_id?: string })
       .zernio_account_id;
     const eventAccount = eventAccountId(body);
@@ -166,9 +179,9 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
       configuredAccountId !== eventAccount
     ) {
       console.warn(
-        "[webhook] zernio_account_id mismatch for workspace — check the webhook URL's ?wsid",
+        "[webhook] zernio message for an account this workspace does not answer from",
       );
-      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+      return NextResponse.json({ received: true, ignored: "account" });
     }
 
     const workspaceId = ws.workspace_id as string;
@@ -230,6 +243,21 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
           }
         }
       : null;
+
+    // Another app owns the conversation (Meta's handover: Zernio marks the
+    // message metadata.standby). Keep the message, never answer it, and
+    // leave the conversation with a human — on WhatsApp answering would
+    // take it from the other agent, and nowhere is talking over it right.
+    if (normalized.standby) {
+      if (mediaJob) after(mediaJob);
+      await handOverToHuman({
+        workspaceId,
+        conversationId: conversation.id,
+        state: conversation.state,
+        trigger: "provider_standby",
+      });
+      return NextResponse.json({ received: true, standby: true });
+    }
 
     // AI toggled off — still fetch the media so the human agent sees it.
     if (!conversation.ai_enabled) {

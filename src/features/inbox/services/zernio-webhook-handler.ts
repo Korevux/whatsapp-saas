@@ -1,16 +1,26 @@
 // Zernio webhook handler — signature verification + event parsing (Fase 2).
 // Mirrors kapso-webhook-handler.ts so the route stays a near-copy.
 //
-// Contract (docs.zernio.com/webhooks):
+// Contract (docs.zernio.com/webhooks and /webhooks/inbox/*):
 // - Event name in the `X-Zernio-Event` header (body also carries `event`).
 // - Signature: `X-Zernio-Signature` = lowercase-hex HMAC-SHA256 of the RAW
 //   body with the endpoint secret. No timestamp → replay protection leans on
 //   the messages.wamid unique index, same as Kapso.
 // - At-least-once delivery: dedupe on the event `id` (also X-Zernio-Event-Id);
 //   the wamid dedupe in processInbound covers inbound messages.
+// - Every message carries `platformMessageId`, the platform's own id: the one
+//   a send answers with and the status events come back keyed by. `id` is
+//   Zernio's internal id and never matches what we stored (hallazgo H4).
+// - `message.sent` also echoes what the business sent from the platform's own
+//   app (the owner answering from their phone) with `sentVia: null`, or from
+//   the Zernio inbox with `sentVia: "human"`. Only `sentVia: "api"` is a send
+//   of ours (hallazgo H2).
+// - `message.received` with `metadata.standby: true`: another app owns the
+//   conversation and a bot must skip it (hallazgo H3).
 
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { extractWebhookError, type WhatsAppError } from "./whatsapp-errors";
+import type { OutboundEcho } from "./kapso-webhook-handler";
 
 export function verifyZernioSignature(
   rawBody: string,
@@ -56,8 +66,9 @@ function asString(value: unknown): string | null {
 }
 
 /**
- * The account that received the event (its Zernio accountId) — used to check
- * the ?wsid routing against the workspace's configured zernio_account_id.
+ * The account that received the event (its Zernio accountId) — checked
+ * against the workspace's configured zernio_account_id: the workspace
+ * answers from one account, and a profile can hold several.
  */
 export function eventAccountId(body: unknown): string | null {
   const account = asRecord(asRecord(body)?.account);
@@ -80,6 +91,14 @@ export interface NormalizedZernioInbound {
   /** Direct CDN link; expires — download promptly, never persist (SEC-08 note) */
   mediaLink: string | null;
   mediaMime: string | null;
+  /**
+   * Zernio's conversation this message belongs to. Replies go INSIDE it
+   * (POST /v1/inbox/conversations/{id}/messages): the contact opens the
+   * conversation, we answer in it.
+   */
+  providerConversationId: string | null;
+  /** True when another app owns the conversation (metadata.standby). */
+  standby: boolean;
 }
 
 /** Valid public.message_type enum values — the DB rejects anything else. */
@@ -193,6 +212,64 @@ export function parseInbound(
       createTime,
       mediaLink,
       mediaMime,
+      providerConversationId: asString(message.conversationId),
+      standby: asRecord(event.metadata)?.standby === true,
+    };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * A message the business sent from somewhere other than this app — the
+ * Instagram/Facebook app on their phone (`sentVia: null`), the Zernio inbox
+ * (`sentVia: "human"`), or a Zernio automation. Without it those replies are
+ * invisible to us: the inbox shows an unanswered conversation and the agent
+ * answers on top of the person already handling it.
+ *
+ * Our own sends come back as `message.sent` too, with `sentVia: "api"`: those
+ * are status updates, not echoes.
+ *
+ * `message.sender` is the business here, never the contact: the other party
+ * is `conversation.participantId`.
+ */
+export function parseOutboundEcho(
+  body: unknown,
+  eventName: string | null,
+): OutboundEcho | null {
+  try {
+    if (eventName !== "message.sent") return null;
+    const event = asRecord(body);
+    const message = asRecord(event?.message);
+    if (!event || !message) return null;
+    if (message.sentVia === "api") return null;
+
+    const to = asString(asRecord(event.conversation)?.participantId);
+    const wamid = asString(message.platformMessageId) ?? asString(message.id);
+    if (!to || !wamid) return null;
+
+    const attachments = Array.isArray(message.attachments)
+      ? (message.attachments as unknown[])
+      : [];
+    const first = asRecord(attachments[0]);
+    const attachmentType = asString(first?.type);
+    const text = asString(message.text) ?? (first ? "[Multimedia]" : null);
+
+    const sentAtRaw = asString(message.sentAt);
+    const createTime =
+      sentAtRaw && !Number.isNaN(Date.parse(sentAtRaw))
+        ? new Date(Date.parse(sentAtRaw)).toISOString()
+        : typeof event.timestamp === "string" && !Number.isNaN(Date.parse(event.timestamp))
+          ? new Date(Date.parse(event.timestamp)).toISOString()
+          : new Date().toISOString();
+
+    return {
+      to,
+      wamid,
+      type: toMessageType(attachmentType ?? "text", attachmentType),
+      text,
+      createTime,
+      phoneNumberId: null,
     };
   } catch {
     return null;
@@ -214,6 +291,13 @@ export interface ParsedStatus {
   error: WhatsAppError | null;
 }
 
+/**
+ * The status events are keyed by `message.platformMessageId` — the id the
+ * send answered with, which is what we stored as the outbound's wamid. The
+ * internal `message.id` is only a fallback: it never matches what we stored,
+ * and reading it first left every Instagram/Facebook message on "sent"
+ * forever (hallazgo H4).
+ */
 export function parseStatusUpdate(
   body: unknown,
   eventName: string | null,
@@ -225,7 +309,8 @@ export function parseStatusUpdate(
 
     const event = asRecord(body);
     const message = asRecord(event?.message);
-    const wamid = asString(message?.id);
+    const wamid =
+      asString(message?.platformMessageId) ?? asString(message?.id);
     if (!wamid) return null;
 
     // A 'failed' without a reason is the silent red icon — same rule as

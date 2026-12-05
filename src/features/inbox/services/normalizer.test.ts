@@ -48,7 +48,25 @@ const fakeSvc = {
 };
 mock.module("@supabase/supabase-js", { exports: { createClient: () => fakeSvc } });
 
-const { processInbound } = await import("./normalizer.ts");
+// Handing a conversation over goes through the state machine's choke point;
+// both modules are replaced so the call itself can be asserted.
+type Transition = { conversationId: string; to: string; trigger?: string; workspaceId?: string };
+const transitions: Transition[] = [];
+let transitionFails = false;
+let transitionAllowed = true;
+mock.module("./decision-engine.ts", {
+  exports: {
+    applyTransition: async (conversationId: string, to: string, opts: Transition) => {
+      transitions.push({ conversationId, to, trigger: opts.trigger, workspaceId: opts.workspaceId });
+      if (transitionFails) throw new Error("db down");
+    },
+  },
+});
+mock.module("./state-machine.ts", {
+  exports: { canTransition: () => transitionAllowed },
+});
+
+const { handOverToHuman, processInbound } = await import("./normalizer.ts");
 
 const inbound = (rawType: string) => ({
   from: "+5215512345678",
@@ -106,4 +124,64 @@ test("the provider's send time is kept on the message: STOP and START are settle
   await processInbound("ws_1", { ...textInbound("hola"), createTime: "not a time" });
   const other = upserts.find((u) => u.table === "messages")!.row;
   assert.equal("sent_at" in (other.meta as Record<string, unknown>), false);
+});
+
+test("the provider's thread is kept with the message: Zernio answers inside the one the contact opened", async () => {
+  reset();
+  await processInbound("ws_1", {
+    ...textInbound("hola"),
+    providerConversationId: "66c3d2ae7b4f6c8d0e1f2a3b",
+  });
+  const message = upserts.find((u) => u.table === "messages")!.row;
+  assert.equal(
+    (message.meta as Record<string, unknown>).provider_conversation_id,
+    "66c3d2ae7b4f6c8d0e1f2a3b",
+  );
+});
+
+test("handOverToHuman moves the conversation to human_active through the state machine", async () => {
+  transitions.length = 0;
+  transitionAllowed = true;
+  transitionFails = false;
+  const moved = await handOverToHuman({
+    workspaceId: "ws_1",
+    conversationId: "conv_1",
+    state: "ai_active",
+    trigger: "provider_standby",
+  });
+  assert.equal(moved, true);
+  assert.deepEqual(transitions, [
+    { conversationId: "conv_1", to: "human_active", trigger: "provider_standby", workspaceId: "ws_1" },
+  ]);
+});
+
+test("handOverToHuman does nothing when a human already has it or the move is not allowed", async () => {
+  transitions.length = 0;
+  assert.equal(
+    await handOverToHuman({ workspaceId: "ws_1", conversationId: "conv_1", state: "human_active", trigger: "t" }),
+    false,
+  );
+  transitionAllowed = false;
+  assert.equal(
+    await handOverToHuman({ workspaceId: "ws_1", conversationId: "conv_1", state: "closed", trigger: "t" }),
+    false,
+  );
+  assert.equal(transitions.length, 0);
+});
+
+test("a failed handover is logged, never thrown: a committed message beats a failed transition", async () => {
+  transitions.length = 0;
+  transitionAllowed = true;
+  transitionFails = true;
+  const original = console.error;
+  console.error = () => {};
+  try {
+    assert.equal(
+      await handOverToHuman({ workspaceId: "ws_1", conversationId: "conv_1", state: "ai_active", trigger: "t" }),
+      false,
+    );
+  } finally {
+    console.error = original;
+    transitionFails = false;
+  }
 });
