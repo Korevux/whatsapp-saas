@@ -9,14 +9,16 @@ function svc() {
 }
 
 /** SEC-08: the only host each provider may make us download media from. */
-const ALLOWED_MEDIA_HOST: Record<WhatsAppProvider, string> = {
-  ycloud: "api.ycloud.com",
-  kapso: "api.kapso.ai",
+const ALLOWED_MEDIA_HOST: Record<WhatsAppProvider, string[]> = {
+  ycloud: ["api.ycloud.com"],
+  // Kapso moved its media files to app.kapso.ai (Rails ActiveStorage);
+  // api.kapso.ai is kept for older payloads.
+  kapso: ["api.kapso.ai", "app.kapso.ai"],
   // Pending their connectors (Fases 2-3) — confirm against the real APIs.
-  conecta: "api.conecta.tecnolink.net",
+  conecta: ["api.conecta.tecnolink.net"],
   // Zernio uses a suffix allowlist (ZERNIO_MEDIA_SUFFIXES) — IG/FB media
   // arrives on Meta's shared CDNs, not one fixed host.
-  zernio: "cdninstagram.com",
+  zernio: ["cdninstagram.com"],
 };
 const BUCKET = "whatsapp-media";
 
@@ -116,7 +118,7 @@ export function validateMediaUrl(
           hostname === suffix || hostname.endsWith(`.${suffix}`),
       );
     }
-    return hostname === ALLOWED_MEDIA_HOST[provider];
+    return ALLOWED_MEDIA_HOST[provider].includes(hostname);
   } catch {
     return false;
   }
@@ -139,7 +141,7 @@ export async function downloadAndStoreMedia(
   // SEC-08: block requests to any host but the provider's
   if (!validateMediaUrl(opts.provider, opts.link)) {
     console.error(
-      `[media-handler] SEC-08 violation — URL host is not ${ALLOWED_MEDIA_HOST[opts.provider]}:`,
+      `[media-handler] SEC-08 violation — URL host is not ${ALLOWED_MEDIA_HOST[opts.provider].join(" or ")}:`,
       opts.link,
     );
     return null;
