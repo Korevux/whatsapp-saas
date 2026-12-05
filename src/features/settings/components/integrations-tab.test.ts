@@ -20,6 +20,17 @@ test("ya no está la nota falsa «se guardan pero aún no envían», y la secci�
   assert.match(source, /Solo un canal puede estar activo a la vez/);
 });
 
+test("bajo el selector se dice qué conversaciones conecta la opción elegida: Zernio no es WhatsApp", () => {
+  // El texto viene de la lógica compartida (con sus pruebas) y se pinta justo
+  // después del selector, antes del aviso de cambio de canal.
+  assert.match(source, /\{CHANNEL_PURPOSE\[selected\]\}/);
+  const selector = source.indexOf("<WhatsAppProviderPicker");
+  const proposito = source.indexOf("{CHANNEL_PURPOSE[selected]}");
+  const aviso = source.indexOf("switchNote(form, label");
+  assert.ok(selector !== -1 && proposito > selector, "va después del selector");
+  assert.ok(proposito < aviso, "va antes del aviso de cambio de canal");
+});
+
 test("los botones de Enlace y Conectar se habilitan con la regla compartida, con «cargando» y solo para administradores", () => {
   for (const fragment of [
     "disabled={!canEdit || connectingConecta || !canStartConnect(form)}",

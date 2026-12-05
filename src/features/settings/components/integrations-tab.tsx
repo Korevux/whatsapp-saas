@@ -39,6 +39,7 @@ import {
   activationNote,
   canStartConnect,
   canTestChannel,
+  CHANNEL_PURPOSE,
   connectHint,
   describeConnectedAccount,
   missingMessage,
@@ -669,6 +670,10 @@ function WhatsAppSection({
             active={active}
             labelledBy="whatsapp-provider-label"
           />
+          {/* Qué conversaciones conecta la opción elegida: Zernio no es WhatsApp. */}
+          <p className="text-xs text-muted-foreground" aria-live="polite">
+            {CHANNEL_PURPOSE[selected]}
+          </p>
           {switching && (
             <Note tone={willActivate ? "warning" : "info"}>
               {switchNote(form, label, WHATSAPP_LABEL[active])}

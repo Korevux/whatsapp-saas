@@ -4,6 +4,7 @@ import {
   activationNote,
   canStartConnect,
   canTestChannel,
+  CHANNEL_PURPOSE,
   connectHint,
   describeConnectedAccount,
   missingMessage,
@@ -182,4 +183,24 @@ test("el enlace de conexión solo se abre si es una dirección web normal", () =
   assert.equal(safeLinkUrl("data:text/html,hola"), null);
   assert.equal(safeLinkUrl("no es una dirección"), null);
   assert.equal(safeLinkUrl(undefined), null);
+});
+
+test("cada proveedor dice qué conversaciones conecta: Zernio es Instagram y Facebook, el resto WhatsApp", () => {
+  for (const provider of ["ycloud", "kapso", "conecta"] as const) {
+    assert.match(CHANNEL_PURPOSE[provider], /WhatsApp/);
+    assert.doesNotMatch(CHANNEL_PURPOSE[provider], /Instagram|Facebook/);
+  }
+  assert.match(CHANNEL_PURPOSE.zernio, /Instagram y Facebook/);
+  assert.match(CHANNEL_PURPOSE.zernio, /no es para WhatsApp/);
+
+  // Empieza con el nombre que se ve en el selector, para unir la frase con la opción tocada.
+  const etiqueta: Record<ChannelForm["provider"], string> = {
+    ycloud: "YCloud",
+    kapso: "Kapso",
+    conecta: "Conecta",
+    zernio: "Zernio",
+  };
+  for (const provider of Object.keys(etiqueta) as Array<ChannelForm["provider"]>) {
+    assert.ok(CHANNEL_PURPOSE[provider].startsWith(`${etiqueta[provider]}: `), provider);
+  }
 });

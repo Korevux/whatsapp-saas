@@ -22,6 +22,19 @@ function isTwoStep(provider: ChannelProviderId): provider is TwoStepProvider {
   return provider === "conecta" || provider === "zernio";
 }
 
+/**
+ * Qué conversaciones conecta cada proveedor, en una línea bajo el selector.
+ * El selector vive en la sección «WhatsApp», así que sin esta línea Zernio
+ * parece una opción más de WhatsApp cuando es la única que no lo es.
+ */
+export const CHANNEL_PURPOSE: Record<ChannelProviderId, string> = {
+  ycloud: "YCloud: tu WhatsApp.",
+  kapso: "Kapso: tu WhatsApp.",
+  conecta: "Conecta: tu WhatsApp con factura en Bs.",
+  zernio:
+    "Zernio: mensajes privados de Instagram y Facebook (no es para WhatsApp).",
+};
+
 export interface ChannelForm {
   provider: ChannelProviderId;
   /** Ya hay una fila guardada de este proveedor (con sus llaves). */
