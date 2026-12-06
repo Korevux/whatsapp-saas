@@ -12,7 +12,8 @@ const PatchContactSchema = z.object({
   name: z.string().min(1, "El nombre no puede estar vacío").optional(),
   email: z.string().email("Email inválido").optional(),
   stage: z.enum(["new", "engaged", "qualified", "customer", "lost"]).optional(),
-  tags: z.array(z.string()).optional(),
+  // Topes a las etiquetas: sin ellos un cuerpo enorme satura la validación.
+  tags: z.array(z.string().max(100)).max(50).optional(),
   opt_in: z.boolean().optional(),
 });
 

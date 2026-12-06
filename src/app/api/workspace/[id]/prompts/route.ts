@@ -30,7 +30,8 @@ const CreateVersionSchema = z.object({
   scope: z.enum(ALLOWED_SCOPES),
   scopeRef: z.string().max(200).optional(),
   body: z.string().min(1).max(50_000),
-  variables: z.array(z.unknown()).optional(),
+  // Topo a la lista: sin él un cuerpo enorme satura la validación.
+  variables: z.array(z.unknown()).max(100).optional(),
   guardrails: GuardrailsSchema,
 });
 
