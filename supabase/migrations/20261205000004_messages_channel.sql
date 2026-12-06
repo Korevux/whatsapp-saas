@@ -29,8 +29,12 @@ UPDATE public.messages m
   FROM public.conversations c
  WHERE c.id = m.conversation_id;
 
-ALTER TABLE public.messages DROP CONSTRAINT IF EXISTS uq_messages_wamid;
-DROP INDEX IF EXISTS public.uq_messages_wamid;
+-- El candado viejo (workspace_id, wamid) SE QUEDA a propósito hasta la
+-- migración de limpieza posterior al despliegue: el código de producción
+-- actual todavía hace ON CONFLICT (workspace_id, wamid) y sin ese índice sus
+-- guardados fallan. Los dos índices conviven sin problema porque un wamid de
+-- WhatsApp nunca coincide con un id de Zernio.
+
 
 -- Índice COMPLETO (sin WHERE a propósito): PostgREST hace
 --   ON CONFLICT (workspace_id, channel, wamid)

@@ -16,6 +16,7 @@ import {
   WHATSAPP_PROVIDER_LABELS,
 } from "@/features/inbox/services/whatsapp-provider";
 import {
+  loadWorkspaceSettings,
   pickWorkspaceSettings,
   saveWorkspaceSettings,
 } from "@/features/inbox/services/workspace-settings";
@@ -471,12 +472,20 @@ export async function PUT(
   // vive en el canal: se separa y se guarda en workspace_settings.
   if (isWhatsAppProvider(provider)) {
     const workspaceSettings = pickWorkspaceSettings(config);
-    // El RPC nuevo escribe el config tal cual: se conserva lo guardado de este
-    // proveedor y encima va lo que mandó la pantalla.
     // Compatibilidad hasta el Bloque 3: los lectores viejos sacan la
     // configuración del negocio del config del canal activo, así que de momento
     // se sigue guardando también ahí (además de en workspace_settings). La
     // migración final limpia esa copia cuando todo lea la tabla nueva.
+    //
+    // Al cambiar de proveedor (Kapso -> Conecta) la fila del canal nuevo no
+    // tiene esas claves, así que se copian del negocio: workspace_settings, o
+    // el canal activo anterior como respaldo. Sin esto, el canal recién
+    // activado se quedaba sin silencio, historial, traspaso ni Jev para los
+    // lectores viejos.
+    const storedSettings = await loadWorkspaceSettings(svc, workspaceId);
+    const carriedSettings = { ...storedSettings, ...workspaceSettings };
+    // El RPC nuevo escribe el config tal cual: se conserva lo guardado de este
+    // proveedor y encima va lo que mandó la pantalla.
     const { data: switchedFrom, error } = await svc.rpc("save_channel_integration", {
       p_workspace_id: workspaceId,
       p_provider: provider,
@@ -484,6 +493,7 @@ export async function PUT(
       p_credentials: encryptedCreds,
       p_config: {
         ...((existing?.config as Record<string, unknown> | null) ?? {}),
+        ...carriedSettings,
         ...(config ?? {}),
       },
     });

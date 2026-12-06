@@ -167,8 +167,13 @@ test("switching to Kapso saves it through the one-transaction RPC", async () => 
   assert.deepEqual(args.p_credentials, { kapso_api_key: "enc:kp", webhook_signing_secret: "enc:ks" });
   assert.deepEqual(
     args.p_config,
-    { phone_number_id: "pn_1", waba_id: "waba_1", buffer_silence_seconds: 15 },
-    "el config del canal se conserva como antes (compatibilidad hasta el Bloque 3)",
+    {
+      message_history_window: 20,
+      phone_number_id: "pn_1",
+      waba_id: "waba_1",
+      buffer_silence_seconds: 15,
+    },
+    "el canal nuevo arrastra las claves del negocio (lectores viejos) además de las suyas",
   );
   assert.deepEqual(settingsWrites[0], {
     workspace_id: "ws_1",
