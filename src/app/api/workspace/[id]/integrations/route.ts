@@ -14,8 +14,11 @@ import {
   isWhatsAppProvider,
   missingWhatsAppFields,
   WHATSAPP_PROVIDER_LABELS,
-  WORKSPACE_WHATSAPP_SETTINGS,
 } from "@/features/inbox/services/whatsapp-provider";
+import {
+  pickWorkspaceSettings,
+  saveWorkspaceSettings,
+} from "@/features/inbox/services/workspace-settings";
 import { saveHLLocationTimeZone } from "@/features/inbox/services/highlevel-client";
 import { registerWebhook } from "@/features/inbox/services/conecta-client";
 import {
@@ -459,25 +462,50 @@ export async function PUT(
     );
   }
 
-  // WhatsApp (YCloud ↔ Kapso): only one may be active per workspace (unique
-  // index). save_whatsapp_integration() disables the one being replaced and
-  // saves this one in a single transaction, carrying the workspace-level
-  // settings over (what the UI sends > the active provider's > this row's
-  // own). The replaced row keeps its credentials, so switching back needs no
-  // re-entry.
+  // Canales: cada uno ocupa su puesto. WhatsApp (YCloud ↔ Kapso ↔ Conecta) es
+  // un puesto y Zernio (Instagram/Facebook) otro; activar uno NO apaga el otro
+  // canal, solo al proveedor reemplazado dentro del mismo puesto.
+  // save_channel_integration() hace el cambio en una transacción y devuelve el
+  // proveedor reemplazado de su puesto (o null).
+  // La configuración del negocio (silencio, historial, traspaso, Jev) ya no
+  // vive en el canal: se separa y se guarda en workspace_settings.
   if (isWhatsAppProvider(provider)) {
-    const { data: switchedFrom, error } = await svc.rpc("save_whatsapp_integration", {
+    const workspaceSettings = pickWorkspaceSettings(config);
+    // El RPC nuevo escribe el config tal cual: se conserva lo guardado de este
+    // proveedor y encima va lo que mandó la pantalla.
+    // Compatibilidad hasta el Bloque 3: los lectores viejos sacan la
+    // configuración del negocio del config del canal activo, así que de momento
+    // se sigue guardando también ahí (además de en workspace_settings). La
+    // migración final limpia esa copia cuando todo lea la tabla nueva.
+    const { data: switchedFrom, error } = await svc.rpc("save_channel_integration", {
       p_workspace_id: workspaceId,
       p_provider: provider,
       p_enabled: enabled,
       p_credentials: encryptedCreds,
-      p_config: config ?? {},
-      p_workspace_keys: [...WORKSPACE_WHATSAPP_SETTINGS],
+      p_config: {
+        ...((existing?.config as Record<string, unknown> | null) ?? {}),
+        ...(config ?? {}),
+      },
     });
     if (error) {
       console.error("[PUT /api/workspace/[id]/integrations] save error:", error.message);
       return NextResponse.json(
         { error: "No se pudo guardar la integración. Intenta de nuevo." },
+        { status: 500 },
+      );
+    }
+    try {
+      await saveWorkspaceSettings(svc, workspaceId, workspaceSettings);
+    } catch (err) {
+      console.error(
+        "[PUT /api/workspace/[id]/integrations] workspace settings save:",
+        err instanceof Error ? err.message : "unknown",
+      );
+      return NextResponse.json(
+        {
+          error:
+            "El canal se guardó, pero no la configuración del negocio. Vuelve a guardar.",
+        },
         { status: 500 },
       );
     }

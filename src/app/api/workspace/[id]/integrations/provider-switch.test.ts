@@ -2,10 +2,12 @@ import assert from "node:assert/strict";
 import { test, mock } from "node:test";
 import { NextRequest } from "next/server";
 
-// PUT /api/workspace/[id]/integrations — saving a WhatsApp provider (YCloud or
-// Kapso). The switch itself (disable the old row, carry the workspace settings,
-// upsert the new one) happens in save_whatsapp_integration(), pinned by pgTAP;
-// this covers what the route decides before calling it.
+// PUT /api/workspace/[id]/integrations — saving a WhatsApp provider (YCloud,
+// Kapso or Conecta) or Zernio. The switch itself (disable the replaced provider
+// of the SAME slot, upsert the new one) happens in save_channel_integration(),
+// pinned by pgTAP; this covers what the route decides before calling it.
+// La configuración del negocio (10 claves) ya no va en el canal: se guarda en
+// workspace_settings.
 
 process.env.NEXT_PUBLIC_SUPABASE_URL = "https://fake.supabase.co";
 process.env.SUPABASE_SERVICE_ROLE_KEY = "fake-service-key";
@@ -44,35 +46,69 @@ let stored: Record<string, Stored> = {};
 let rpcCalls: Array<{ fn: string; args: Record<string, unknown> }> = [];
 let upserts: Array<Record<string, unknown>> = [];
 let rpcResult: { data: unknown; error: { message: string } | null } = { data: null, error: null };
+/** Fila de configuración del negocio (workspace_settings) y lo que se escribe. */
+let workspaceSettingsRow: { settings: Record<string, unknown> } | null = null;
+let settingsWrites: Array<Record<string, unknown>> = [];
 
 const fakeSvc = {
-  from: () => ({
-    select: () => {
-      const filters: Record<string, unknown> = {};
-      const q: any = {
-        eq: (c: string, v: unknown) => ((filters[c] = v), q),
-        maybeSingle: async () => ({ data: stored[filters.provider as string] ?? null, error: null }),
+  from: (table: string) => {
+    if (table === "workspace_settings") {
+      return {
+        select: () => {
+          const filters: Record<string, unknown> = {};
+          const q: any = {
+            eq: (c: string, v: unknown) => ((filters[c] = v), q),
+            maybeSingle: async () => ({ data: workspaceSettingsRow, error: null }),
+          };
+          return q;
+        },
+        upsert: async (row: Record<string, unknown>) => {
+          settingsWrites.push(row);
+          return { data: null, error: null };
+        },
       };
-      return q;
-    },
-    // Non-WhatsApp providers write with a CAS UPDATE (or an INSERT for a first save).
-    update: (row: Record<string, unknown>) => {
-      const chain: any = {
-        eq: () => chain,
+    }
+    return {
+      select: () => {
+        const filters: Record<string, unknown> = {};
+        const q: any = {
+          eq: (c: string, v: unknown) => ((filters[c] = v), q),
+          in: (c: string, v: unknown) => ((filters[c] = v), q),
+          maybeSingle: async () => {
+            // Respaldo de workspace_settings: la primera fila activa del canal.
+            if (Array.isArray(filters.provider)) {
+              const provider = (filters.provider as string[]).find((p) => stored[p]);
+              return {
+                data: provider
+                  ? { id: "int_1", provider, enabled: true, config: stored[provider].config }
+                  : null,
+                error: null,
+              };
+            }
+            return { data: stored[filters.provider as string] ?? null, error: null };
+          },
+        };
+        return q;
+      },
+      // Non-WhatsApp providers write with a CAS UPDATE (or an INSERT for a first save).
+      update: (row: Record<string, unknown>) => {
+        const chain: any = {
+          eq: () => chain,
+          select: async () => {
+            upserts.push(row);
+            return { data: [{ id: "int_1" }], error: null };
+          },
+        };
+        return chain;
+      },
+      insert: (row: Record<string, unknown>) => ({
         select: async () => {
           upserts.push(row);
           return { data: [{ id: "int_1" }], error: null };
         },
-      };
-      return chain;
-    },
-    insert: (row: Record<string, unknown>) => ({
-      select: async () => {
-        upserts.push(row);
-        return { data: [{ id: "int_1" }], error: null };
-      },
-    }),
-  }),
+      }),
+    };
+  },
   rpc: async (fn: string, args: Record<string, unknown>) => {
     encryptOrder.push("rpc");
     rpcCalls.push({ fn, args });
@@ -99,6 +135,8 @@ function reset() {
   rpcCalls = [];
   upserts = [];
   rpcResult = { data: null, error: null };
+  workspaceSettingsRow = null;
+  settingsWrites = [];
   stored = {
     ycloud: {
       credentials: { ycloud_api_key: "enc:yk", webhook_signing_secret: "enc:ys" },
@@ -122,14 +160,22 @@ test("switching to Kapso saves it through the one-transaction RPC", async () => 
   assert.equal(json.switchedFrom, "ycloud");
   assert.equal(rpcCalls.length, 1);
   const { fn, args } = rpcCalls[0];
-  assert.equal(fn, "save_whatsapp_integration");
+  assert.equal(fn, "save_channel_integration");
   assert.equal(args.p_workspace_id, "ws_1");
   assert.equal(args.p_provider, "kapso");
   assert.equal(args.p_enabled, true);
   assert.deepEqual(args.p_credentials, { kapso_api_key: "enc:kp", webhook_signing_secret: "enc:ks" });
-  assert.deepEqual(args.p_config, KAPSO_READY.config, "only what the UI sent; the RPC merges");
-  assert.ok((args.p_workspace_keys as string[]).includes("jev_enabled"));
-  assert.equal(upserts.length, 0, "WhatsApp never takes the plain upsert path");
+  assert.deepEqual(
+    args.p_config,
+    { phone_number_id: "pn_1", waba_id: "waba_1", buffer_silence_seconds: 15 },
+    "el config del canal se conserva como antes (compatibilidad hasta el Bloque 3)",
+  );
+  assert.deepEqual(settingsWrites[0], {
+    workspace_id: "ws_1",
+    settings: { message_history_window: 20, buffer_silence_seconds: 15 },
+    // el historial viene del canal activo anterior; el silencio, de la pantalla
+  });
+  assert.equal(upserts.length, 0, "un canal nunca toma el camino del upsert plano");
 });
 
 test("credentials are encrypted before anything is written", async () => {
@@ -217,6 +263,19 @@ test("masked values count as the stored ones", async () => {
   assert.deepEqual(rpcCalls[0].args.p_credentials, {
     ycloud_api_key: "enc:yk",
     webhook_signing_secret: "enc:ys",
+  });
+  assert.deepEqual(
+    rpcCalls[0].args.p_config,
+    {
+      phone_number: "+5215550000000",
+      message_history_window: 20,
+      buffer_silence_seconds: 40,
+    },
+    "los lectores viejos siguen viendo la configuración en el canal",
+  );
+  assert.deepEqual(settingsWrites[0].settings, {
+    message_history_window: 20,
+    buffer_silence_seconds: 40,
   });
 });
 

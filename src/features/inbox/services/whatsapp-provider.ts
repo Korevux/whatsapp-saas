@@ -18,6 +18,14 @@ export const WHATSAPP_PROVIDERS = [
 ] as const;
 export type WhatsAppProvider = (typeof WHATSAPP_PROVIDERS)[number];
 
+/**
+ * Los proveedores del PUESTO WhatsApp (Fase 4). Zernio tiene su propio puesto
+ * (Instagram/Facebook), así que "el WhatsApp activo" nunca es una fila de
+ * Zernio: si los dos canales están encendidos a la vez, estas consultas tienen
+ * que seguir devolviendo una sola fila (sino maybeSingle() falla).
+ */
+export const WHATSAPP_CHANNEL_PROVIDERS = ["ycloud", "kapso", "conecta"] as const;
+
 export const WHATSAPP_PROVIDER_LABELS: Record<WhatsAppProvider, string> = {
   ycloud: "YCloud",
   kapso: "Kapso",
@@ -127,7 +135,7 @@ async function loadActiveRow(
       .eq("enabled", true)
       .maybeSingle();
 
-  let { data, error } = await lookup(WHATSAPP_PROVIDERS);
+  let { data, error } = await lookup(WHATSAPP_CHANNEL_PROVIDERS);
   // 22P02: the database does not know the newest enum value yet — this code
   // was deployed before `db push` ran the enum migrations. Keep YCloud
   // workspaces sending instead of failing every lookup until it lands.

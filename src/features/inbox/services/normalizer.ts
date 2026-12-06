@@ -151,6 +151,8 @@ export async function processInbound(
         type: normalized.type,
         body: normalized.text,
         wamid: normalized.wamid,
+        // El candado del wamid es por canal (Fase 4): este flujo es WhatsApp.
+        channel: "whatsapp" as const,
         status: "delivered",
         meta: {
           from_name: normalized.customerName,
@@ -166,7 +168,7 @@ export async function processInbound(
         },
       },
       {
-        onConflict: "workspace_id,wamid",
+        onConflict: "workspace_id,channel,wamid",
         ignoreDuplicates: true,
       },
     )
@@ -324,11 +326,13 @@ export async function processOutboundEcho(
         body: echo.text,
         wamid: echo.wamid,
         status: "sent",
+        // El eco viene de la app de WhatsApp: canal WhatsApp.
+        channel: "whatsapp" as const,
         // `origin` is what lets the 24h guard recognise this as a record of an
         // already-delivered message rather than a new send.
         meta: { origin: "business_app" },
       },
-      { onConflict: "workspace_id,wamid", ignoreDuplicates: true },
+      { onConflict: "workspace_id,channel,wamid", ignoreDuplicates: true },
     )
     .select()
     .single();

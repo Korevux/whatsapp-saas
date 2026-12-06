@@ -8,7 +8,7 @@ BEGIN;
 CREATE EXTENSION IF NOT EXISTS pgtap WITH SCHEMA extensions;
 SET search_path = public, extensions;
 
-SELECT plan(221);
+SELECT plan(224);
 
 -- ── public.users: read-only for sessions ────────────────────────────────────
 SELECT ok(NOT has_table_privilege('authenticated', 'public.users', 'UPDATE'),
@@ -54,6 +54,17 @@ SELECT ok(NOT has_function_privilege('authenticated',
 SELECT ok(has_function_privilege('service_role',
   'public.save_whatsapp_integration(uuid, public.integration_provider, boolean, jsonb, jsonb, text[])', 'EXECUTE'),
   'service_role can execute save_whatsapp_integration()');
+
+-- ── channel save (Fase 4): service role only ────────────────────────────────
+SELECT ok(NOT has_function_privilege('anon',
+  'public.save_channel_integration(uuid, public.integration_provider, boolean, jsonb, jsonb)', 'EXECUTE'),
+  'anon cannot execute save_channel_integration()');
+SELECT ok(NOT has_function_privilege('authenticated',
+  'public.save_channel_integration(uuid, public.integration_provider, boolean, jsonb, jsonb)', 'EXECUTE'),
+  'authenticated cannot execute save_channel_integration()');
+SELECT ok(has_function_privilege('service_role',
+  'public.save_channel_integration(uuid, public.integration_provider, boolean, jsonb, jsonb)', 'EXECUTE'),
+  'service_role can execute save_channel_integration()');
 
 -- ── LLM budget functions: service role only ─────────────────────────────────
 SELECT ok(NOT has_function_privilege('anon', 'public.reserve_llm_turn(uuid, text, integer)', 'EXECUTE'),
@@ -891,7 +902,7 @@ SELECT results_eq(
 INSERT INTO public.messages (workspace_id, conversation_id, direction, type, body, wamid, meta) VALUES
   ('b0000000-0000-4000-8000-000000000001', 'b0000000-0000-4000-8000-0000000000d9', 'in', 'text', 'STOP', 'wamid.stop.1',
    jsonb_build_object('sent_at', now() - interval '30 minutes'))
-  ON CONFLICT (workspace_id, wamid) DO NOTHING;
+  ON CONFLICT (workspace_id, channel, wamid) DO NOTHING;
 SELECT is((SELECT opt_in FROM public.contacts WHERE id = 'b0000000-0000-4000-8000-0000000000c9'), true,
   'a redelivered STOP (same wamid, not inserted) does not undo the later START');
 INSERT INTO public.messages (workspace_id, conversation_id, direction, type, body, wamid, meta) VALUES

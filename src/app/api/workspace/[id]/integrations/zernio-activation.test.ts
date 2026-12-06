@@ -44,18 +44,49 @@ mock.module("@/features/inbox/services/country-code.ts", {
 type Stored = { credentials: Record<string, unknown>; config: Record<string, unknown> };
 let stored: Record<string, Stored> = {};
 let rpcCalls: Array<{ fn: string; args: Record<string, unknown> }> = [];
+/** Escrituras de la configuración del negocio (workspace_settings). */
+let settingsWrites: Array<Record<string, unknown>> = [];
 
 const fakeSvc = {
-  from: () => ({
-    select: () => {
-      const filters: Record<string, unknown> = {};
-      const q: any = {
-        eq: (c: string, v: unknown) => ((filters[c] = v), q),
-        maybeSingle: async () => ({ data: stored[filters.provider as string] ?? null, error: null }),
+  from: (table: string) => {
+    if (table === "workspace_settings") {
+      return {
+        select: () => {
+          const q: any = {
+            eq: () => q,
+            maybeSingle: async () => ({ data: null, error: null }),
+          };
+          return q;
+        },
+        upsert: async (row: Record<string, unknown>) => {
+          settingsWrites.push(row);
+          return { data: null, error: null };
+        },
       };
-      return q;
-    },
-  }),
+    }
+    return {
+      select: () => {
+        const filters: Record<string, unknown> = {};
+        const q: any = {
+          eq: (c: string, v: unknown) => ((filters[c] = v), q),
+          in: (c: string, v: unknown) => ((filters[c] = v), q),
+          maybeSingle: async () => {
+            if (Array.isArray(filters.provider)) {
+              const provider = (filters.provider as string[]).find((p) => stored[p]);
+              return {
+                data: provider
+                  ? { id: "int_1", provider, enabled: true, config: stored[provider].config }
+                  : null,
+                error: null,
+              };
+            }
+            return { data: stored[filters.provider as string] ?? null, error: null };
+          },
+        };
+        return q;
+      },
+    };
+  },
   rpc: async (fn: string, args: Record<string, unknown>) => {
     rpcCalls.push({ fn, args });
     return { data: null, error: null };
@@ -117,6 +148,7 @@ const put = (body: unknown) =>
 function reset() {
   stored = {};
   rpcCalls = [];
+  settingsWrites = [];
   zernioCalls.ensureProfile = [];
   zernioCalls.belongs = [];
   zernioCalls.register = [];
@@ -140,7 +172,7 @@ test("primera activación sin secreto: registra el webhook del perfil y guarda e
   assert.deepEqual(await res.json(), { ok: true });
   assert.equal(rpcCalls.length, 1);
   const { fn, args } = rpcCalls[0];
-  assert.equal(fn, "save_whatsapp_integration");
+  assert.equal(fn, "save_channel_integration");
   assert.equal(args.p_enabled, true);
   assert.deepEqual(args.p_credentials, {
     zernio_api_key: "enc:sk_nueva",
@@ -149,7 +181,11 @@ test("primera activación sin secreto: registra el webhook del perfil y guarda e
   const savedConfig = args.p_config as Record<string, unknown>;
   assert.equal(savedConfig.zernio_account_id, "acc_mia");
   assert.equal(savedConfig.zernio_profile_id, "prof_1", "el perfil queda guardado con la integración");
-  assert.equal(savedConfig.buffer_silence_seconds, 30, "lo demás que mandó la pantalla se conserva");
+  assert.equal(savedConfig.buffer_silence_seconds, 30, "el config del canal se conserva como antes");
+  assert.deepEqual(settingsWrites[0], {
+    workspace_id: WS,
+    settings: { buffer_silence_seconds: 30 },
+  });
 });
 
 test("el webhook se registra sin ?wsid, para el perfil del negocio, con un secreto generado aquí", async () => {
