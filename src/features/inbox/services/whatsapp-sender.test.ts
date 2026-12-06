@@ -7,9 +7,16 @@ import { whatsappSender } from "./whatsapp-sender.ts";
 
 let fetchCalls = 0;
 let lastFetchBody: string | null = null;
-globalThis.fetch = (async (_url, init?: RequestInit) => {
+let lastFetchUrl = "";
+let lastFetchHeaders: Record<string, string> = {};
+globalThis.fetch = (async (url, init?: RequestInit) => {
   fetchCalls++;
   lastFetchBody = typeof init?.body === "string" ? init.body : null;
+  lastFetchUrl = String(url);
+  lastFetchHeaders = {};
+  new Headers(init?.headers).forEach((value, key) => {
+    lastFetchHeaders[key.toLowerCase()] = value;
+  });
   // One body that satisfies every client: Kapso reads messages[0].id,
   // Zernio reads data.messageId.
   return new Response(
@@ -138,14 +145,20 @@ test("a configured conecta sender sends templates too", async () => {
   }
 });
 
-// Fase 2: Zernio sends for real. Without the Account ID it names the setting;
-// with one, it POSTs the inbox conversation and maps Zernio's messageId to our
-// wamid (what message.delivered/read come back keyed by).
+// Fase 2: Zernio sends for real, INSIDE the conversation the contact opened
+// (docs.zernio.com/messages/send-inbox-message): creating a conversation by
+// recipient is not offered on Instagram/Facebook. Without the Account ID, or
+// without that conversation, it names what is missing; with both, it posts to
+// the conversation and maps Zernio's messageId to our wamid (what
+// message.delivered/read come back keyed by).
 
 test("zernio without account id names the missing setting", async () => {
   fetchCalls = 0;
   const sender = whatsappSender("zernio", { zernio_api_key: "sk_1" }, {});
-  await assert.rejects(sender.sendText("17814000000000", "hola"), /Falta el Account ID de Zernio/);
+  await assert.rejects(
+    sender.sendText("17814000000000", "hola", { providerConversationId: "conv_zrn_1" }),
+    /Falta el Account ID de Zernio/,
+  );
   assert.equal(fetchCalls, 0);
 });
 
@@ -163,18 +176,43 @@ test("zernio has no templates: the 24h window rules instead", async () => {
   assert.equal(fetchCalls, 0);
 });
 
-test("a configured zernio sender sends a DM and maps messageId to wamid", async () => {
+test("zernio needs the conversation the contact opened: without it nothing is sent", async () => {
+  fetchCalls = 0;
+  const sender = whatsappSender("zernio", { zernio_api_key: "sk_1" }, { zernio_account_id: "acc_ig_1" });
+  assert.equal(sender.needsProviderThread, true, "dispatch resolves the thread for it");
+  await assert.rejects(sender.sendText("+17814000000000", "hola"), /el cliente escribe primero/);
+  await assert.rejects(
+    sender.sendText("+17814000000000", "hola", { providerConversationId: "   " }),
+    /el cliente escribe primero/,
+  );
+  assert.equal(fetchCalls, 0);
+});
+
+test("a configured zernio sender answers inside the conversation and maps messageId to wamid", async () => {
   fetchCalls = 0;
   const sender = whatsappSender(
     "zernio",
     { zernio_api_key: "sk_1" },
     { zernio_account_id: "acc_ig_1" },
   );
-  const sent = await sender.sendText("+17814000000000", "hola");
+  const sent = await sender.sendText("+17814000000000", "hola", {
+    providerConversationId: "conv_zrn_1",
+  });
   assert.equal(sent.wamid, "msg_zrn_1");
+  assert.equal(sent.providerConversationId, "conv_zrn_1");
   assert.equal(fetchCalls, 1);
-  // The '+' that normalizePhone adds is stripped: the participant id goes to
-  // Zernio exactly as the webhook's sender.id carried it.
-  const sentBody = JSON.parse(lastFetchBody ?? "{}") as { participantId?: string };
-  assert.equal(sentBody.participantId, "17814000000000");
+  assert.equal(
+    lastFetchUrl,
+    "https://zernio.com/api/v1/inbox/conversations/conv_zrn_1/messages",
+    "no longer POST /v1/inbox/conversations, which refuses Instagram/Facebook",
+  );
+  assert.deepEqual(JSON.parse(lastFetchBody ?? "{}"), { accountId: "acc_ig_1", message: "hola" });
+  assert.match(lastFetchHeaders["idempotency-key"], /^[0-9a-f-]{36}$/, "one key per send");
+  assert.equal(lastFetchHeaders.authorization, "Bearer sk_1");
+});
+
+test("the other providers send by recipient and need no provider thread", () => {
+  assert.equal(whatsappSender("kapso", {}, {}).needsProviderThread, undefined);
+  assert.equal(whatsappSender("ycloud", {}, {}).needsProviderThread, undefined);
+  assert.equal(whatsappSender("conecta", {}, {}).needsProviderThread, undefined);
 });

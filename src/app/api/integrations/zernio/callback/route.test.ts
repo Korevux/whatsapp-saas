@@ -70,6 +70,7 @@ mock.module("@supabase/supabase-js", {
 mock.module("@/features/inbox/services/zernio-client.ts", {
   exports: {
     ZERNIO_DM_PLATFORMS: ["instagram", "facebook"],
+    zernioProfileName: (workspaceId: string) => `Chat Korevux ${workspaceId.slice(0, 8)}`,
     ensureProfile: async () => ({ id: "prof_1", externalId: WS }),
     getConnectUrl: async () => ({ authUrl: "https://zernio.com/connect/abc" }),
   },

@@ -242,6 +242,34 @@ const WINDOW_EXPIRED: DispatchResult = {
 };
 
 /**
+ * The provider's own thread id for one of our conversations: the newest
+ * message that carries one. It rides on the messages themselves
+ * (meta.provider_conversation_id, written by processInbound), so no table
+ * had to change for the providers that answer inside the contact's thread.
+ * Scoped to the workspace like every other read here.
+ */
+async function loadProviderConversationId(
+  supabase: Db,
+  workspaceId: string,
+  conversationId: string,
+): Promise<string | null> {
+  const { data, error } = await supabase
+    .from("messages")
+    .select("meta")
+    .eq("workspace_id", workspaceId)
+    .eq("conversation_id", conversationId)
+    .filter("meta->>provider_conversation_id", "not.is", "null")
+    .order("created_at", { ascending: false })
+    .limit(1);
+  if (error) {
+    throw new Error(`[dispatch] provider thread lookup failed: ${error.message}`);
+  }
+  const meta = data?.[0]?.meta as Record<string, unknown> | undefined;
+  const value = meta?.provider_conversation_id;
+  return typeof value === "string" && value ? value : null;
+}
+
+/**
  * A system send that never left (24h window, opt-out): an internal note in
  * the thread says so and keeps the text, which the team can still deliver
  * with a template. The 24h guard lets internal notes through.
@@ -378,6 +406,10 @@ async function sendQueuedRow(opts: {
       ...rowMeta,
       // YCloud's own message id, kept to reconcile its status webhooks.
       ycloud_id: sender.provider === "ycloud" ? sent.providerMessageId : undefined,
+      // The provider's thread (Zernio): as it echoed it back, else the one
+      // the conversation's messages already carried.
+      provider_conversation_id:
+        sent.providerConversationId ?? rowMeta.provider_conversation_id,
     },
   };
   for (let attempt = 0; attempt < 2; attempt++) {
@@ -488,8 +520,14 @@ export async function dispatchText(
 
   // 3. Resolve the workspace's WhatsApp provider
   const sender = await loadSender(workspaceId, supabase);
+  // A provider that answers inside the contact's own thread (Zernio) needs
+  // that thread's id; the conversation's messages carry it.
+  const providerConversationId = sender.needsProviderThread
+    ? await loadProviderConversationId(supabase, workspaceId, conversationId)
+    : null;
   const rowMeta: Record<string, unknown> = {
     ...(params.meta ?? {}),
+    ...(providerConversationId ? { provider_conversation_id: providerConversationId } : {}),
     dev_mode: sender.live ? undefined : true,
     override_admin: overrideAdmin || undefined,
   };
@@ -541,7 +579,7 @@ export async function dispatchText(
     workspaceId,
     rowId: queued.id,
     rowMeta,
-    send: () => sender.sendText(toPhone, body),
+    send: () => sender.sendText(toPhone, body, { providerConversationId }),
     what: "sendText",
     recordRetryableFailure,
   });

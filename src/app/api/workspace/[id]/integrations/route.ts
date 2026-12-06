@@ -18,6 +18,13 @@ import {
 } from "@/features/inbox/services/whatsapp-provider";
 import { saveHLLocationTimeZone } from "@/features/inbox/services/highlevel-client";
 import { registerWebhook } from "@/features/inbox/services/conecta-client";
+import {
+  accountBelongsToProfile,
+  ensureProfile,
+  registerInboxWebhook,
+  zernioProfileName,
+  ZernioError,
+} from "@/features/inbox/services/zernio-client";
 
 import {
   isCatalogModel,
@@ -45,6 +52,28 @@ const CRM_LABELS = { highlevel: "HighLevel", hubspot: "HubSpot" } as const;
 
 /** Claves de config que escribe SOLO el servidor (PUT e integrations/hubspot/test). */
 const SERVER_CONFIG_KEYS = ["properties_ready", "token_fingerprint", "portal_id"] as const;
+
+// Activating Zernio talks to the provider on the merchant's behalf; these
+// say what went wrong in Spanish, without Zernio's own text.
+const ZERNIO_FOREIGN_ACCOUNT =
+  "El Account ID no pertenece al perfil de Zernio de este negocio. Pulsa «Probar conexión» y elige una de las cuentas que aparecen.";
+const ZERNIO_SETUP_ERROR =
+  "Zernio no aceptó la configuración del perfil o del webhook. Revisa la API Key y que la cuenta de Instagram o Facebook esté conectada, e intenta de nuevo.";
+const ZERNIO_SECRET_HIDDEN =
+  "Ya existe un webhook con esta dirección en Zernio y esta API Key no puede ver su secreto. Usa la API Key del dueño del equipo de Zernio, o borra ese webhook desde el panel de Zernio e intenta de nuevo.";
+const MISSING_APP_URL =
+  "Esta instalación no tiene configurada su dirección pública (NEXT_PUBLIC_APP_URL): no se puede registrar el webhook en Zernio.";
+
+/** Zernio's dashboard label for this workspace's webhook (50 characters at most). */
+function zernioWebhookName(appUrl: string, workspaceId: string): string {
+  let host = "inbox";
+  try {
+    host = new URL(appUrl).host;
+  } catch {
+    // A malformed URL fails later, at the registration call.
+  }
+  return `${host} · ${workspaceId.slice(0, 8)}`.slice(0, 50);
+}
 
 type IntegrationRow = {
   id: string;
@@ -304,15 +333,104 @@ export async function PUT(
     }
   }
 
+  // Zernio: activating it gets three things from the provider here, so the
+  // merchant never copies anything by hand. A refusal blocks the save.
+  //   1. The workspace's profile (found by externalId = workspace id): it
+  //      is what its accounts and webhook events belong to.
+  //   2. The Account ID has to be one of THAT profile's accounts. With one
+  //      API key shared by several customers, a typed id could point at
+  //      another customer's Instagram.
+  //   3. First activation without a stored secret: register the inbox
+  //      webhook (one endpoint per profile, routed by externalId). The
+  //      secret it is signed with is what the webhook route verifies.
+  if (provider === "zernio" && enabled) {
+    const storedPlain = existing?.credentials
+      ? ((await decryptCredentials(
+          existing.credentials,
+          workspaceId,
+          "zernio",
+        ).catch(() => ({}))) as Record<string, unknown>)
+      : {};
+    const zernioApiKey = firstString(
+      newCreds.zernio_api_key,
+      storedPlain.zernio_api_key,
+    );
+    const accountId = firstString(
+      config?.zernio_account_id,
+      (existing?.config as Record<string, unknown> | null)?.zernio_account_id,
+    );
+    // No key at all: the missing-fields check below names it.
+    if (zernioApiKey) {
+      try {
+        const profile = await ensureProfile({
+          apiKey: zernioApiKey,
+          workspaceId,
+          name: zernioProfileName(workspaceId),
+        });
+        config = { ...(config ?? {}), zernio_profile_id: profile.id };
+        if (
+          accountId &&
+          !(await accountBelongsToProfile({
+            apiKey: zernioApiKey,
+            profileId: profile.id,
+            accountId,
+          }))
+        ) {
+          return NextResponse.json({ error: ZERNIO_FOREIGN_ACCOUNT }, { status: 422 });
+        }
+        if (typeof mergedCreds.webhook_signing_secret !== "string") {
+          const appUrl = process.env.NEXT_PUBLIC_APP_URL ?? "";
+          if (!appUrl) {
+            console.error(
+              "[PUT /api/workspace/[id]/integrations] NEXT_PUBLIC_APP_URL is not set: cannot register the Zernio webhook",
+            );
+            return NextResponse.json({ error: MISSING_APP_URL }, { status: 500 });
+          }
+          const { secret } = await registerInboxWebhook({
+            apiKey: zernioApiKey,
+            // No ?wsid: the event names its profile, and the profile's
+            // externalId is the workspace.
+            url: `${appUrl}/api/webhooks/zernio`,
+            profileId: profile.id,
+            name: zernioWebhookName(appUrl, workspaceId),
+            secret: randomBytes(24).toString("hex"),
+          });
+          mergedCreds.webhook_signing_secret = secret;
+        }
+      } catch (err) {
+        console.error(
+          "[PUT /api/workspace/[id]/integrations] zernio setup:",
+          err instanceof Error ? err.message : "unknown",
+        );
+        const hidden =
+          err instanceof ZernioError && err.code === "webhook_secret_hidden";
+        return NextResponse.json(
+          { error: hidden ? ZERNIO_SECRET_HIDDEN : ZERNIO_SETUP_ERROR },
+          { status: 502 },
+        );
+      }
+    }
+  }
+
   // A WhatsApp provider only becomes the active one when it can actually talk:
   // activating it disables the other, and without a key, secret or sender id
   // replies would be dropped silently. Checked against what is stored plus what
   // this request brings (masked values keep the stored ones).
   if (isWhatsAppProvider(provider) && enabled) {
-    const missing = missingWhatsAppFields(provider, mergedCreds, {
+    let missing = missingWhatsAppFields(provider, mergedCreds, {
       ...((existing?.config as Record<string, unknown> | null) ?? {}),
       ...(config ?? {}),
     });
+    // Conecta and Zernio get their signing secret in the blocks above, and
+    // those need the key. Without a key the secret was never requested:
+    // naming it too would send the merchant looking for something that
+    // comes by itself once the key is in.
+    if (
+      missing.includes("la API Key") &&
+      (provider === "conecta" || provider === "zernio")
+    ) {
+      missing = missing.filter((field) => field !== "el Webhook Signing Secret");
+    }
     if (missing.length > 0) {
       return NextResponse.json(
         {

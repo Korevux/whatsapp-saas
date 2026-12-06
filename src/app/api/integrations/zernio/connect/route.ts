@@ -9,6 +9,7 @@ import { resolveConnectSecrets } from "@/features/inbox/services/connect-credent
 import {
   ensureProfile,
   getConnectUrl,
+  zernioProfileName,
   ZERNIO_DM_PLATFORMS,
 } from "@/features/inbox/services/zernio-client";
 
@@ -64,7 +65,7 @@ export async function POST(req: NextRequest) {
     const profile = await ensureProfile({
       apiKey,
       workspaceId,
-      name: `AWHatsapp ${workspaceId.slice(0, 8)}`,
+      name: zernioProfileName(workspaceId),
     });
     // What the callback will demand back: this user, this workspace, this
     // profile, this platform — and unexpired.

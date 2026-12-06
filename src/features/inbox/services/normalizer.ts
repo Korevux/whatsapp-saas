@@ -18,6 +18,12 @@ export interface InboundMessage {
   rawType?: string;
   /** When the contact sent it (ISO), per the provider. */
   createTime?: string | null;
+  /**
+   * The provider's own thread id, when it has one (Zernio's conversationId).
+   * Zernio has no way to open a conversation on Instagram/Facebook: we
+   * answer inside the one the contact opened, so it is kept with the message.
+   */
+  providerConversationId?: string | null;
 }
 
 function svc() {
@@ -153,6 +159,10 @@ export async function processInbound(
           // Kept in the thread, never answered: the webhook doesn't batch it,
           // and this keeps the orphan reconciler from batching it either.
           ...(normalized.rawType === "reaction" ? { no_reply: true } : {}),
+          // The thread to answer in, for providers that cannot open one.
+          ...(normalized.providerConversationId
+            ? { provider_conversation_id: normalized.providerConversationId }
+            : {}),
         },
       },
       {
@@ -197,6 +207,46 @@ export interface ProcessEchoResult {
   inserted: boolean;
   /** True when this echo handed the conversation to the human */
   aiDisabled: boolean;
+}
+
+/**
+ * Hands a conversation to a human (`human_active`) through the state
+ * machine, so the buffer's decision engine stops replying. No notification:
+ * somebody else is already answering — the business from its own app, or
+ * another app that owns the conversation.
+ *
+ * Returns false when the conversation was already with a human or the move
+ * is not allowed from its state. A failed transition is logged, never thrown:
+ * a committed message beats a failed transition.
+ *
+ * This must go through applyTransition, not a manual ai_enabled flip: the
+ * buffer's decision engine gates on conversations.state, so flipping the
+ * flag alone would leave the agent replying over the person.
+ */
+export async function handOverToHuman(params: {
+  workspaceId: string;
+  conversationId: string;
+  state: ConversationState;
+  trigger: string;
+}): Promise<boolean> {
+  if (params.state === "human_active") return false;
+  const { applyTransition } = await import("./decision-engine");
+  const { canTransition } = await import("./state-machine");
+  if (!canTransition(params.state, "human_active")) return false;
+  try {
+    await applyTransition(params.conversationId, "human_active", {
+      trigger: params.trigger,
+      workspaceId: params.workspaceId,
+    });
+    return true;
+  } catch (err) {
+    // A committed message beats a failed transition — log and move on.
+    console.error(
+      "[normalizer] handover transition failed:",
+      err instanceof Error ? err.message : "unknown",
+    );
+    return false;
+  }
 }
 
 /**
@@ -296,32 +346,14 @@ export async function processOutboundEcho(
     };
   }
 
-  // Hand the conversation to the human. This must go through applyTransition,
-  // not a manual ai_enabled flip: the buffer's decision engine gates on
-  // conversations.state, so flipping the flag alone would leave the agent
-  // replying over the person. 'human_active' (not 'handoff_pending') is the
-  // right target — somebody already answered, so notifying the team to pick it
-  // up would be wrong.
-  let aiDisabled = false;
-  if (conversation.state !== "human_active") {
-    const { applyTransition } = await import("./decision-engine");
-    const { canTransition } = await import("./state-machine");
-    if (canTransition(conversation.state, "human_active")) {
-      try {
-        await applyTransition(conversation.id, "human_active", {
-          trigger: "business_app",
-          workspaceId,
-        });
-        aiDisabled = true;
-      } catch (err) {
-        // A committed message beats a failed transition — log and move on.
-        console.error(
-          "[normalizer] echo handoff transition failed:",
-          err instanceof Error ? err.message : "unknown",
-        );
-      }
-    }
-  }
+  // 'human_active' (not 'handoff_pending') is the right target — somebody
+  // already answered, so notifying the team to pick it up would be wrong.
+  const aiDisabled = await handOverToHuman({
+    workspaceId,
+    conversationId: conversation.id,
+    state: conversation.state,
+    trigger: "business_app",
+  });
 
   await supabase
     .from("conversations")

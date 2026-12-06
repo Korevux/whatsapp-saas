@@ -79,6 +79,12 @@ test("los avisos de las integraciones ya no usan el ámbar de bajo contraste", (
   assert.doesNotMatch(source, /text-amber-500/);
 });
 
+test("Zernio: el secreto del webhook sale solo al activar, y la Webhook URL que se muestra es la que registra el servidor", () => {
+  assert.match(source, /\(opcional\) se consigue sola al activar/);
+  // (CRLF o LF entre el «?» y la dirección.)
+  assert.match(source, /\?\s+"\/api\/webhooks\/zernio"/);
+});
+
 test("desactivar HighLevel avisa del impacto en el agendamiento ANTES de mandar el PUT", () => {
   const start = source.indexOf("async function handleDisable()");
   assert.notEqual(start, -1, "no encontré handleDisable en integrations-tab.tsx");

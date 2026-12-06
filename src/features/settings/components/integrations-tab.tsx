@@ -316,7 +316,12 @@ function WhatsAppSection({
   const [kapsoChoices, setKapsoChoices] = useState<KapsoNumberOption[]>([]);
 
   const label = WHATSAPP_LABEL[selected];
-  const webhookPath = `/api/webhooks/${selected}?wsid=${workspaceId}`;
+  // Zernio's webhook is registered by the server without ?wsid: its events
+  // name the profile, and the profile's externalId is the workspace.
+  const webhookPath =
+    selected === "zernio"
+      ? "/api/webhooks/zernio"
+      : `/api/webhooks/${selected}?wsid=${workspaceId}`;
   const webhookUrl =
     typeof window !== "undefined"
       ? `${window.location.origin}${webhookPath}`
@@ -943,14 +948,15 @@ function WhatsAppSection({
               <Input
                 id="zernio-secret"
                 type="password"
-                placeholder="whsec_..."
+                placeholder="(opcional) se consigue sola al activar"
                 value={znSecret}
                 onChange={(e) => setZnSecret(e.target.value)}
                 autoComplete="off"
               />
               <p className="text-xs text-muted-foreground">
-                Hace falta para activar, no para conectar. Se crea al registrar
-                la Webhook URL (la de abajo) como webhook en tu panel de Zernio.
+                No hace falta escribirla: se consigue sola, al activar la cuenta
+                (registramos el webhook en Zernio). Solo escríbela si la copiaste
+                a mano del panel de Zernio.
               </p>
             </div>
             <div className="space-y-2">
