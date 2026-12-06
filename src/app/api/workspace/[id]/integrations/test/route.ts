@@ -163,7 +163,7 @@ async function testZernio(apiKey: string) {
         provider: "zernio",
         accounts: [],
         warnings: [
-          "La API Key funciona, pero no hay cuentas de Instagram o Facebook conectadas — usa «Conectar con Zernio»",
+          "La API Key funciona, pero no hay cuentas de Instagram o Facebook conectadas — pulsa «Conectar Instagram» o «Conectar Facebook»",
         ],
       });
     }
