@@ -4,11 +4,18 @@ import { createClient as createSbClient } from "@supabase/supabase-js";
 import { getActiveWorkspace } from "@/features/workspace/services/active-workspace";
 import { listAgents } from "@/features/agents/services/agent-queries";
 import { SettingsShell } from "@/features/settings/components/settings-shell";
+import { parseConnectResult } from "@/features/settings/lib/connect-result";
 import { countJudgmentsToday } from "@/features/jev-judge/usage";
 import { readJevUses } from "@/features/jev-judge/uses";
 import { isWhatsAppProvider } from "@/features/inbox/services/whatsapp-provider";
 
-export default async function SettingsPage() {
+type SettingsSearchParams = Promise<Record<string, string | string[] | undefined>>;
+
+export default async function SettingsPage({
+  searchParams,
+}: {
+  searchParams: SettingsSearchParams;
+}) {
   const supabase = await createClient();
 
   const {
@@ -129,6 +136,11 @@ export default async function SettingsPage() {
     }),
   );
 
+  // Back from connecting a Zernio/Conecta account the browser lands on
+  // /settings?zernio=… (or ?conecta=…): read it here so the outcome is shown
+  // on the tab it belongs to instead of passing unnoticed.
+  const connectResult = parseConnectResult(await searchParams);
+
   return (
     <SettingsShell
       workspaceId={workspaceId}
@@ -140,6 +152,7 @@ export default async function SettingsPage() {
       teamEmailReady={Boolean(
         process.env.RESEND_API_KEY && process.env.HANDOFF_NOTIFY_FROM,
       )}
+      connectResult={connectResult}
       jev={{
         enabled: whatsappConfig.jev_enabled === true,
         uses: readJevUses(whatsappConfig),

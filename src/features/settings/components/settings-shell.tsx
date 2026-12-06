@@ -4,6 +4,8 @@ import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
 import { BusinessInfoForm } from "./business-info-form";
 import { ToolsCatalog } from "./tools-catalog";
 import { IntegrationsTab } from "./integrations-tab";
+import { ConnectResultNotice } from "./connect-result-notice";
+import type { ConnectResult, ConnectProvider } from "../lib/connect-result";
 import { TeamTab } from "./team-tab";
 import { TemplatesTab } from "./templates-tab";
 import { AutomationsTab } from "./automations-tab";
@@ -34,6 +36,11 @@ interface Props {
   jev: JevSettings;
   /** The server can send the team's handoff emails (Resend configured). */
   teamEmailReady?: boolean;
+  /**
+   * Outcome of a Zernio/Conecta connect flow, read by the page from
+   * `?zernio=` / `?conecta=`. Opens Integraciones and shows the notice.
+   */
+  connectResult?: ConnectResult | null;
 }
 
 export function SettingsShell({
@@ -46,11 +53,16 @@ export function SettingsShell({
   initialAgents = [],
   jev,
   teamEmailReady = false,
+  connectResult = null,
 }: Props) {
   const biForForm = initialBusinessInfo as {
     structured: Record<string, unknown>;
     free_text: string | null;
   } | null;
+
+  // Coming back from Zernio/Conecta lands here with the outcome in the URL:
+  // open the tab it belongs to instead of leaving it unseen under «Agentes».
+  const initialProvider: ConnectProvider | undefined = connectResult?.provider;
 
   return (
     <div className="mx-auto max-w-5xl px-4 py-8 sm:px-6">
@@ -58,7 +70,7 @@ export function SettingsShell({
         Configuración del Workspace
       </h1>
 
-      <Tabs defaultValue="agentes">
+      <Tabs defaultValue={connectResult ? "integraciones" : "agentes"}>
         {/* Scroll the tab strip within its own track instead of letting 11 tabs
             push horizontal overflow onto the whole page. */}
         <div className="mb-6 -mx-1 overflow-x-auto px-1 pb-1">
@@ -89,11 +101,14 @@ export function SettingsShell({
 
         <TabsContent value="integraciones">
           <div className="p-6 space-y-6 rounded-lg border border-border/60 bg-card">
+            {connectResult && <ConnectResultNotice result={connectResult} />}
             <IntegrationsTab
               workspaceId={workspaceId}
               role={role}
               initialIntegrations={initialIntegrations}
               teamEmailReady={teamEmailReady}
+              // The provider just connected is the one whose form to show.
+              initialProvider={initialProvider}
             />
           </div>
         </TabsContent>
